@@ -21,42 +21,61 @@
 /* 《转轮守卫 Slotguard》v2 原创像素老虎机自走棋塔防
 核心逻辑平台无关：浏览器与微信小游戏共用。机制借鉴见 DESIGN.md，美术文案数值原创。 */
 const W = 420, H = 760;
+/* 合并轮配置：跨章唤醒/难度递进（字段名与设计方案对齐） */
+const CONFIG={
+  inherited_slot_limit:2,
+  cross_chapter_absorb_keep_ratio:0.5,
+  awaken_gain_spin:15,awaken_gain_reroll:15,
+  awaken_gain_absorb:20,awaken_gain_absorb_bonus:10,awaken_gain_wave:25,
+  awaken_stage_thresholds:[30,70],
+  chapter_hp_scale:1.3,chapter_atk_scale:1.25,early_wave_grace_waves:2,
+  absorb_gain_same:50,absorb_gain_tag:25,absorb_gain_other:10,
+  absorb_star_mult:[1,1,1.5,2],inherit_ratio:0.15,inherit_cap_ratio:0.75,
+  star_mult:[1,1,1.6,2.72],
+  precise_crit_bonus:0.18,precise_execute_ratio:0.03,precise_execute_cap:220,
+};
 
 /* ================= 数据 ================= */
 const CLASSES = {
-warrior:{name:'战士',icon:'剑',color:'#e05252',weight:20,hp:270,dmg:27,rate:1.0,range:98,desc:'近战横扫，攻守均衡',
+warrior:{name:'铁盾卫士',icon:'盾',color:'#e05252',weight:20,hp:340,dmg:23,rate:1.0,range:94,
+tags:['steel','precise'],desc:'前排承伤，攻击击退并拉扯仇恨',
 branches:[
-{id:'berserk',name:'狂战士',faction:'wild',desc:'攻速+40%，攻击横扫一排',mod:{rate:1.4,cleave:1}},
-{id:'paladin',name:'圣骑士',faction:'court',desc:'生命+60%，攻击吸血',mod:{hp:1.6,lifesteal:.25}}]},
-archer:{name:'弓手',icon:'弓',color:'#58b368',weight:20,hp:150,dmg:21,rate:1.5,range:275,desc:'远程速射，射程最远',
+{id:'berserk',name:'破阵铁卫',faction:'precise',desc:'攻速+40%，攻击横扫一排并强力击退',mod:{rate:1.4,cleave:1,knock:1}},
+{id:'paladin',name:'圣盾铁卫',faction:'steel',desc:'生命+60%，攻击吸血并获得护盾',mod:{hp:1.6,lifesteal:.25,shieldOnHit:1}}]},
+archer:{name:'弩炮手',icon:'弩',color:'#58b368',weight:20,hp:150,dmg:30,rate:1.05,range:288,
+tags:['precise','bomb'],desc:'单体点杀，优先高血/近水晶目标',
 branches:[
-{id:'ranger',name:'游侠',faction:'forest',desc:'同时射击2个目标',mod:{multi:1}},
-{id:'sniper',name:'狙击手',faction:'wild',desc:'伤害+70%，暴击+30%',mod:{dmg:1.7,crit:.3}}]},
-mage:{name:'法师',icon:'杖',color:'#7a5fd0',weight:16,hp:145,dmg:35,rate:.72,range:235,desc:'法术溅射，克制成群',
+{id:'ranger',name:'连弩炮手',faction:'bomb',desc:'同时射击2个目标',mod:{multi:1}},
+{id:'sniper',name:'重弩狙击',faction:'precise',desc:'伤害+70%，暴击+30%',mod:{dmg:1.7,crit:.3}}]},
+mage:{name:'符文法师',icon:'符',color:'#7a5fd0',weight:16,hp:145,dmg:35,rate:.72,range:238,
+tags:['bomb','perpetual'],desc:'范围溅射清杂，克制成群敌人',
 branches:[
-{id:'pyro',name:'炎术师',faction:'arcane',desc:'溅射范围与伤害大增',mod:{splash:72,dmg:1.25}},
-{id:'frost',name:'霜语者',faction:'forest',desc:'攻击减速敌人50%',mod:{slow:.5}}]},
-knight:{name:'骑士',icon:'盾',color:'#d8a03c',weight:16,hp:540,dmg:17,rate:.8,range:88,desc:'重甲肉盾，堵住防线',
+{id:'pyro',name:'爆裂符文',faction:'bomb',desc:'溅射范围与伤害大增',mod:{splash:76,dmg:1.25}},
+{id:'frost',name:'霜纹符文',faction:'perpetual',desc:'攻击减速敌人50%',mod:{slow:.5}}]},
+knight:{name:'齿轮工匠',icon:'齿',color:'#d8a03c',weight:16,hp:450,dmg:20,rate:.85,range:192,
+tags:['steel','perpetual'],desc:'机关辅助：周期给队友护盾并充能金币',
 branches:[
-{id:'guardian',name:'守护者',faction:'court',desc:'生命+80%，受伤-30%',mod:{hp:1.8,armor:.3}},
-{id:'lancer',name:'枪骑士',faction:'court',desc:'攻击穿透一整排',mod:{pierce:1,dmg:1.3}}]},
-assassin:{name:'刺客',icon:'匕',color:'#3fa7b8',weight:12,hp:175,dmg:32,rate:1.25,range:205,desc:'专挑残血，高暴击',unlockChapter:0,
+{id:'guardian',name:'护盾工匠',faction:'steel',desc:'生命+80%，受伤-30%，护盾更厚',mod:{hp:1.8,armor:.3,gearShield:1.8}},
+{id:'lancer',name:'轰炸机关',faction:'bomb',desc:'攻击穿透一整排，伤害+30%',mod:{pierce:1,dmg:1.3}}]},
+assassin:{name:'霜语斥候',icon:'霜',color:'#3fa7b8',weight:12,hp:175,dmg:27,rate:1.25,range:215,
+tags:['precise','perpetual'],desc:'减速+易伤控制，专挑残血',unlockChapter:0,
 branches:[
-{id:'shadow',name:'影舞者',faction:'wild',desc:'暴击+35%，暴伤+80%',mod:{crit:.35,critDmg:.8}},
-{id:'venom',name:'毒刃',faction:'forest',desc:'攻击使敌人中毒',mod:{poison:1}}]},
-priest:{name:'牧师',icon:'十字',color:'#e8dcc0',weight:12,hp:165,dmg:13,rate:.82,range:235,desc:'治疗友军，兼顾输出',unlockChapter:1,
+{id:'shadow',name:'霜影斥候',faction:'precise',desc:'暴击+35%，暴伤+80%',mod:{crit:.35,critDmg:.8}},
+{id:'venom',name:'寒毒斥候',faction:'perpetual',desc:'攻击使敌人中毒并深度减速',mod:{poison:1,slow:.45}}]},
+priest:{name:'圣辉祭司',icon:'十字',color:'#e8dcc0',weight:12,hp:165,dmg:13,rate:.82,range:238,
+tags:['steel','perpetual'],desc:'治疗+护盾+光环续航',unlockChapter:1,
 branches:[
-{id:'bishop',name:'主教',faction:'court',desc:'治疗翻倍且群体治疗',mod:{heal:2,healAll:1}},
-{id:'inquisitor',name:'审判者',faction:'arcane',desc:'伤害+120%，攻击溅射',mod:{dmg:2.2,splash:48}}]},
+{id:'bishop',name:'圣辉主教',faction:'steel',desc:'治疗翻倍且群体治疗，溢出转护盾',mod:{heal:2,healAll:1}},
+{id:'inquisitor',name:'审判祭司',faction:'bomb',desc:'伤害+120%，攻击溅射',mod:{dmg:2.2,splash:52}}]},
 };
 const CLASS_KEYS = Object.keys(CLASSES);
 /* 职责：前排承伤 / 远程输出 / 辅助控制（布阵可视化与吸收同流派判定用） */
-const ROLES={warrior:{id:'front',label:'前排承伤',target:'优先攻击同路最靠前敌人'},
-knight:{id:'front',label:'前排承伤',target:'优先攻击同路最靠前敌人'},
-archer:{id:'ranged',label:'远程输出',target:'优先攻击最靠前敌人'},
-mage:{id:'ranged',label:'远程输出',target:'优先攻击最靠前敌人，溅射成群'},
-assassin:{id:'ranged',label:'远程输出',target:'优先攻击残血敌人'},
-priest:{id:'support',label:'辅助控制',target:'优先治疗残血友军，无伤员时输出'}};
+const ROLES={warrior:{id:'front',label:'前排承伤',target:'前排承伤 · 优先阻挡推进中的敌人'},
+knight:{id:'support',label:'机关辅助',target:'机关辅助 · 护盾充能，优先攻击最靠前敌人'},
+archer:{id:'ranged',label:'单体点杀',target:'单体点杀 · 优先锁定高威胁或高血量目标'},
+mage:{id:'ranged',label:'范围清场',target:'范围清场 · 擅长处理密集敌群'},
+assassin:{id:'control',label:'控制减速',target:'控制减速 · 优先残血与突袭敌人，施加易伤'},
+priest:{id:'support',label:'治疗续航',target:'治疗续航 · 优先治疗残血友军，无伤员时输出'}};
 function roleOf(cls){return ROLES[cls]||ROLES.warrior;}
 const RARITY = [
 {name:'普通',color:'#b8bcc4',mul:1,affix:1},
@@ -84,38 +103,60 @@ giant:{name:'巨化刻印',icon:'巨',desc:'体型变大，攻防提升'},
 quake:{name:'震荡刻印',icon:'荡',desc:'攻击附带溅射'},
 };
 const IMPRINT_KEYS = Object.keys(IMPRINTS);
+/* 4条流派羁绊（替代旧王庭/森语/狂野/秘法，不并存）：场上同标签守卫2/4激活 */
 const FACTIONS = {
-court:{name:'王庭',color:'#ffd76a',tiers:[2,3],desc:'2:全军开局护盾15% / 3:护盾25%+受伤-10%'},
-forest:{name:'森语',color:'#6fd66f',tiers:[2,3],desc:'2:低血回复18% / 3:回复30%+每秒再生'},
-wild:{name:'狂野',color:'#ff8a5c',tiers:[2,3],desc:'2:斩杀增伤25% / 3:斩杀45%+暴击+10%'},
-arcane:{name:'秘法',color:'#b48cff',tiers:[2,3],desc:'2:溅射/技能伤害+25% / 3:+45%'},
+steel:{name:'钢铁',full:'钢铁防线',color:'#ffd76a',tiers:[2,4],
+desc:'2:全队12%生命开局护盾+水晶减伤10% / 4:护盾期减伤15%，碎盾震荡击退'},
+bomb:{name:'轰炸',full:'轰炸清屏',color:'#ff8a5c',tiers:[2,4],
+desc:'2:技能/暴击额外20%溅射 / 4:范围命中≥3返还25%脉冲与攻击冷却'},
+precise:{name:'精准',full:'精准点杀',color:'#7ad0ff',tiers:[2,4],
+desc:'2:对>60%血目标暴击+18% / 4:暴击附加3%最大生命（单次封顶220）'},
+perpetual:{name:'永动',full:'永动轮盘',color:'#6fd66f',tiers:[2,4],
+desc:'2:转动/吸收随机守卫回血+攻击 / 4:重转返30%金币，吸收升星返金+全队攻速'},
+};
+/* 守卫流派标签：基础2标签，分支标签替换第二标签（总数保持2） */
+function unitTags(u){
+  const base=(CLASSES[u.cls]&&CLASSES[u.cls].tags)||[];
+  if(!u.branch)return base.slice();
+  const br=CLASSES[u.cls].branches.find(b=>b.id===u.branch);
+  if(!br||base.includes(br.faction))return base.slice();
+  return [base[0],br.faction];
+}
+/* 敌人6类：infantry步兵集群/rush疾行突袭/heavy重甲盾卫/splitter裂变自爆/disrupt干扰法术/boss首领 */
+const ENEMY_TYPES={
+infantry:{name:'普通步兵',counter:'符文法师范围清杂、轰炸群伤'},
+rush:{name:'疾行突袭',counter:'霜语斥候减速、前排卡位拦截'},
+heavy:{name:'重甲盾卫',counter:'弩炮手点杀破防、精准暴击'},
+splitter:{name:'裂变自爆',counter:'远程集火提前击杀、控制延缓贴脸'},
+disrupt:{name:'干扰法术',counter:'优先集火点杀，防敌方滚雪球'},
+boss:{name:'章节首领',counter:'高星主力+流派羁绊+唤醒老兵综合应对'},
 };
 const ENEMIES = {
-slime:{name:'史莱姆',hp:92,speed:27,dmg:6,color:'#6fd66f',gold:3},
-goblin:{name:'哥布林',hp:72,speed:47,dmg:8,color:'#9acd32',gold:4},
-skeleton:{name:'骷髅兵',hp:135,speed:31,dmg:12,color:'#e8e4d8',gold:5},
-bat:{name:'夜蝠',hp:62,speed:59,dmg:7,color:'#8a6fd0',gold:5,fly:1},
-orc:{name:'兽人蛮兵',hp:350,speed:21,dmg:20,color:'#4e9a51',gold:9},
-shaman:{name:'萨满',hp:165,speed:25,dmg:6,color:'#d06f3c',gold:10,healer:1},
-golem:{name:'石像鬼',hp:920,speed:15,dmg:34,color:'#8d8d99',gold:22},
-imp:{name:'熔火小鬼',hp:110,speed:52,dmg:14,color:'#ff7a3c',gold:8,chapter:1},
-lavagolem:{name:'熔岩魔像',hp:1250,speed:13,dmg:42,color:'#c94f2e',gold:28,chapter:1},
-wraith:{name:'虚空怨灵',hp:240,speed:44,dmg:18,color:'#9a7aff',gold:14,fly:1,chapter:2},
-voidknight:{name:'星骸骑士',hp:780,speed:24,dmg:36,color:'#5c6ee0',gold:24,chapter:2},
+slime:{name:'史莱姆',type:'infantry',hp:92,speed:27,dmg:6,color:'#6fd66f',gold:3},
+goblin:{name:'哥布林',type:'rush',hp:72,speed:47,dmg:8,color:'#9acd32',gold:4},
+skeleton:{name:'骷髅兵',type:'infantry',hp:135,speed:31,dmg:12,color:'#e8e4d8',gold:5},
+bat:{name:'夜蝠',type:'rush',hp:62,speed:59,dmg:7,color:'#8a6fd0',gold:5,fly:1},
+orc:{name:'兽人盾卫',type:'heavy',hp:380,speed:20,dmg:20,color:'#4e9a51',gold:9,armor:.25},
+shaman:{name:'干扰萨满',type:'disrupt',hp:165,speed:25,dmg:6,color:'#d06f3c',gold:10,healer:1,chapter:2},
+golem:{name:'石像鬼',type:'heavy',hp:980,speed:15,dmg:34,color:'#8d8d99',gold:22,armor:.4},
+imp:{name:'裂变小鬼',type:'splitter',hp:110,speed:52,dmg:14,color:'#ff7a3c',gold:8,chapter:1},
+lavagolem:{name:'熔岩魔像',type:'heavy',hp:1350,speed:13,dmg:42,color:'#c94f2e',gold:28,armor:.35,chapter:1},
+wraith:{name:'虚空怨灵',type:'disrupt',hp:240,speed:44,dmg:18,color:'#9a7aff',gold:14,fly:1,chapter:2},
+voidknight:{name:'星骸骑士',type:'heavy',hp:840,speed:24,dmg:36,color:'#5c6ee0',gold:24,armor:.3,chapter:2},
 };
 const CHAPTERS = [
 {id:0,name:'第一章 · 翠林边境',short:'翠林边境',mul:1,bg:['#12251c','#1a3325','#0e1c15'],
 accent:'#6fd66f',deco:'forest',
 boss:{name:'史莱姆王·咕噜',hp:2050,speed:16,dmg:30,color:'#3fae4a',gold:130,skill:'summon'},
 trialBoss:{name:'骸骨将军',hp:1220,speed:15,dmg:24,color:'#f0ead8',gold:80,skill:'shield'}},
-{id:1,name:'第二章 · 熔火深渊',short:'熔火深渊',mul:2.3,bg:['#2b140d','#3a1c10','#1d0d08'],
+{id:1,name:'第二章 · 熔火深渊',short:'熔火深渊',mul:1.3,bg:['#2b140d','#3a1c10','#1d0d08'],
 accent:'#ff8a3c',deco:'lava',
-boss:{name:'熔火巨像·巴洛',hp:8200,speed:12,dmg:62,color:'#e06a2e',gold:300,skill:'enrage'},
-trialBoss:{name:'夜翼魔君',hp:4600,speed:19,dmg:40,color:'#6a4fd0',gold:170,skill:'summon'}},
-{id:2,name:'第三章 · 星骸王座',short:'星骸王座',mul:4.4,bg:['#141433','#1e1e4a','#0c0c24'],
+boss:{name:'熔火巨像·巴洛',hp:5600,speed:12,dmg:62,color:'#e06a2e',gold:300,skill:'enrage'},
+trialBoss:{name:'夜翼魔君',hp:3200,speed:19,dmg:40,color:'#6a4fd0',gold:170,skill:'summon'}},
+{id:2,name:'第三章 · 星骸王座',short:'星骸王座',mul:1.69,bg:['#141433','#1e1e4a','#0c0c24'],
 accent:'#9a7aff',deco:'stars',
-boss:{name:'噬运者·莫格',hp:17500,speed:15,dmg:85,color:'#8a3fd0',gold:520,skill:'summon'},
-trialBoss:{name:'星骸审判官',hp:9800,speed:17,dmg:58,color:'#5c6ee0',gold:260,skill:'shield'}},
+boss:{name:'噬运者·莫格',hp:10500,speed:15,dmg:85,color:'#8a3fd0',gold:520,skill:'summon'},
+trialBoss:{name:'星骸审判官',hp:6000,speed:17,dmg:58,color:'#5c6ee0',gold:260,skill:'shield'}},
 ];
 const SHOP_ITEMS = [
 {id:'luck',name:'幸运币',icon:'运',price:30,desc:'稀有及以上概率+6%'},
@@ -192,14 +233,14 @@ ch0_boss:[
 ch0_clear:[
 ['lia','咕噜吐出了一团紫雾，往熔火深渊飘去了……'],
 ['aila','噬运者的巢穴在深渊之下。还有——莉娅，你的匕首该出鞘了。'],
-['narrator','影舞者与毒刃加入转轮。'],
+['narrator','霜语斥候加入转轮：减速与易伤，为全队争取时间。'],
 ],
 ch1_intro:[
 ['narrator','熔火深渊，星骸大陆的地心伤口。岩浆里浮着被啃碎的命运碎片。'],
 ['tongxu','深渊的转轮机是老夫年轻时造的……它现在被改成了爆破机，脾气暴得很。'],
 ['narrator','开局可选择，销毁重复符号重新补齐。'],
-['aila','牧师团的圣光能净化紫雾。深渊之下，我们需要光。'],
-['narrator','主教与审判者加入转轮。'],
+['aila','圣辉祭司的圣光能净化紫雾。深渊之下，我们需要光。'],
+['narrator','圣辉祭司加入转轮：治疗与护盾守护防线。'],
 ],
 ch1_trial:[
 ['lia','夜翼魔君盘踞在熔桥上空，它翅膀扇出的风带着硫磺和……霉运。'],
@@ -349,16 +390,17 @@ for(const k of ['warrior','archer','mage','knight','assassin','priest'])
 const LINES = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 function evaluateLines(grid,lockedIdx){
   const out=[];
+  const hasLock=lockedIdx!==undefined&&lockedIdx!==null&&lockedIdx>=0;
   for(const line of LINES){
     const syms=line.map(i=>grid[i]);
     const real=syms.filter(s=>s!=='joker');
-    if(real.length===0)out.push({line,cls:null,jokers:3});
-    else if(real.every(s=>s===real[0]))out.push({line,cls:real[0],jokers:3-real.length});
+    /* 含锁定格的连线只正常召唤基础守卫，不产生三连暴击/多线/大奖等额外奖励 */
+    const locked=hasLock&&line.includes(lockedIdx);
+    if(real.length===0)out.push({line,cls:null,jokers:3,locked});
+    else if(real.every(s=>s===real[0]))out.push({line,cls:real[0],jokers:3-real.length,locked});
   }
   const realAll=grid.filter(s=>s!=='joker');
-  /* 锁定格正常参与连线产出，但不参与九格大奖判定（防无脑刷三连/大奖） */
-  const jackpot=(lockedIdx===undefined||lockedIdx===null||lockedIdx<0)&&
-    realAll.length>0&&realAll.every(s=>s===realAll[0]);
+  const jackpot=!hasLock&&realAll.length>0&&realAll.every(s=>s===realAll[0]);
   return {lines:out,jackpot,jackpotCls:jackpot?realAll[0]:null};
 }
 function unlockedClasses(chapterCleared){
@@ -445,24 +487,39 @@ function makeUnit(cls,rarity,mods){
   const impChance=[.35,.6,.9,1][rarity];
   if(Math.random()<impChance)imprints[pick(IMPRINT_KEYS)]=1;
   const u={uid:uidSeq++,cls,rarity,star:1,xp:0,branch:null,affixes,imprints,
-    inheritHp:0,inheritDmg:0,sealed:false,sealLayers:0,
+    inheritHp:0,inheritDmg:0,bonusDmg:0,awaken:null,sealed:false,sealLayers:0,gearT:3,
     col:-1,row:-1,cd:rnd(0,.4),atkAnim:0,windup:0,hurt:0,shield:0,undyingUsed:false,
-    forestHealed:false,knockX:0,scale:1};
+    forestHealed:false,knockX:0,scale:1,dmgDealtWave:0,dmgDealtTotal:0};
   recalcUnit(u,mods);
   u.hp=u.maxHp;
   return u;
 }
-/* 跨章封印：带入新章先按1星基础战力，每解封2层恢复1星 */
-function sealNeedFor(star){return Math.max(0,(star-1)*2);}
-function effStar(u){
-  if(!u.sealed)return u.star;
-  return clamp(1+Math.floor((u.sealLayers||0)/2),1,u.star);
+/* 跨章共鸣唤醒：awaken 0~100，null=非继承守卫（完全战力）。
+   3星老兵三段：0~29初醒之影(1星) / 30~69战意苏醒(2星) / 70~100完全觉醒(3星)；
+   2星老兵两段：0~29初醒(1星) / 30+完全觉醒(2星)，节奏更快。 */
+function sealNeedFor(star){return Math.max(0,(star-1)*2);} /* 旧字段兼容 */
+function awakenStage(u){
+  if(u.awaken===null||u.awaken===undefined)return 2;
+  if(u.star<=1)return 2;
+  if(u.star===2)return u.awaken>=CONFIG.awaken_stage_thresholds[0]?2:0;
+  return u.awaken>=CONFIG.awaken_stage_thresholds[1]?2:
+    u.awaken>=CONFIG.awaken_stage_thresholds[0]?1:0;
 }
+const AWAKEN_LABELS=['初醒之影','战意苏醒','完全觉醒'];
+function effStar(u){
+  if(u.awaken===null||u.awaken===undefined){
+    if(!u.sealed)return u.star; /* 旧存档封印字段兜底 */
+    return clamp(1+Math.floor((u.sealLayers||0)/2),1,u.star);
+  }
+  const st=awakenStage(u);
+  return st===0?1:st===1?Math.min(2,u.star):u.star;
+}
+function isAwakening(u){return u.awaken!==null&&u.awaken!==undefined&&awakenStage(u)<2;}
 function recalcUnit(u,mods){
   mods=mods||{};
   const base=CLASSES[u.cls],rm=RARITY[u.rarity].mul;
   const es=effStar(u);
-  const starMul=[1,1,1.95,3.5][es];
+  const starMul=CONFIG.star_mult[es]; /* 1→2星1.6倍，2→3星再1.7倍 */
   let hp=base.hp*rm*starMul,dmg=base.dmg*rm*starMul,rate=base.rate,range=base.range;
   let crit=.08,critDmg=.6,lifesteal=0;
   u.flags={};
@@ -473,13 +530,13 @@ function recalcUnit(u,mods){
     if(a==='thorns')u.flags.thorns=.3; if(a==='regen')u.flags.regen=.012;
     if(a==='glass'){dmg*=1.45;hp*=.7;} if(a==='greedy')u.flags.greedy=2;
   }
-  if(u.branch&&es>=2){ /* 封印期间分支机制一并封存，解封到2星恢复 */
+  if(u.branch&&es>=2){ /* 初醒期分支机制封存，战意苏醒(2星)恢复 */
     const br=CLASSES[u.cls].branches.find(b=>b.id===u.branch);
     if(br){const m=br.mod;
       if(m.hp)hp*=m.hp; if(m.dmg)dmg*=m.dmg; if(m.rate)rate*=m.rate;
       if(m.crit)crit+=m.crit; if(m.critDmg)critDmg+=m.critDmg;
       if(m.lifesteal)lifesteal+=m.lifesteal;
-      for(const k of ['cleave','multi','splash','slow','armor','pierce','poison','heal','healAll'])
+      for(const k of ['cleave','multi','splash','slow','armor','pierce','poison','heal','healAll','knock','shieldOnHit','gearShield'])
         if(m[k])u.flags[k]=m[k];
     }
   }
@@ -494,13 +551,17 @@ function recalcUnit(u,mods){
   if(imp.quake)u.flags.splash=Math.max(u.flags.splash||0,38+14*imp.quake);
   u.scale=imp.giant?1+.16*imp.giant:1;
   if(imp.giant){hp*=1+.22*imp.giant;dmg*=1+.15*imp.giant;}
-  if(u.cls==='mage'&&!u.flags.splash)u.flags.splash=44;
-  if(u.cls==='assassin')crit+=.17;
+  if(u.cls==='mage'&&!u.flags.splash)u.flags.splash=52; /* 符文法师范围溅射 */
+  if(u.cls==='warrior')u.flags.knock=Math.max(u.flags.knock||0,.7); /* 铁盾击退/仇恨 */
+  if(u.cls==='knight')u.flags.gear=1; /* 齿轮工匠周期护盾充能 */
+  if(u.cls==='assassin'){crit+=.12;u.flags.slow=Math.max(u.flags.slow||0,.3);
+    u.flags.vuln=1;} /* 霜语减速+易伤 */
   /* 3星质变：射程扩大、攻速提升、相邻光环（光环在战斗中动态结算） */
   if(es>=3){range+=45;rate*=1.15;u.flags.aura=1;}
   /* 吸收继承：永久继承被吸收单位基础攻/命的15%，累计上限为自身基础的75% */
-  hp+=Math.min(u.inheritHp||0,hp*.75);
-  dmg+=Math.min(u.inheritDmg||0,dmg*.75);
+  hp+=Math.min(u.inheritHp||0,hp*CONFIG.inherit_cap_ratio);
+  dmg+=Math.min(u.inheritDmg||0,dmg*CONFIG.inherit_cap_ratio);
+  dmg+=Math.min(u.bonusDmg||0,30); /* 永动轮盘累积攻击（封顶30） */
   const oldMax=u.maxHp||hp;
   u.maxHp=Math.round(hp);u.dmg=dmg*(mods.dmgMul||1);
   u.rate=rate*(mods.rateMul||1);u.range=range;
@@ -508,24 +569,22 @@ function recalcUnit(u,mods){
   u.lifesteal=lifesteal+(mods.lifestealAdd||0);
   if(u.hp!==undefined)u.hp=clamp(u.hp+(u.maxHp-oldMax),1,u.maxHp);
 }
-function unitPower(u){return [60,115,210,380][u.rarity]*[1,1,2.2,4.5][effStar(u)];}
+function unitPower(u){return [60,115,210,380][u.rarity]*[1,1,1.9,3.4][effStar(u)];}
 function xpNeed(star){return star===1?100:star===2?260:Infinity;} /* 旧经验制兼容换算用 */
-/* 吸收进度制：同名+50% / 同流派+25% / 其他+10%，满100%升星，溢出折金币。
-   同流派 = 同职责组，或双方都有分支且同阵营。 */
+/* 吸收进度制：同名+50 / 同流派(共享标签)+25 / 其他+10，
+   被吞2星1.5倍、3星2倍；满100升星，溢出转下一星进度，3星满转金币+属性。 */
 function absorbRelation(target,food){
-  if(target.cls===food.cls)return {kind:'same',label:'同名',gain:50};
-  const tf=target.branch?CLASSES[target.cls].branches.find(b=>b.id===target.branch):null;
-  const ff=food.branch?CLASSES[food.cls].branches.find(b=>b.id===food.branch):null;
-  if(roleOf(target.cls).id===roleOf(food.cls).id||(tf&&ff&&tf.faction===ff.faction))
-    return {kind:'school',label:'同流派',gain:25};
-  return {kind:'other',label:'其他',gain:10};
+  if(target.cls===food.cls)return {kind:'same',label:'同名',gain:CONFIG.absorb_gain_same};
+  const tt=unitTags(target);
+  if(unitTags(food).some(t=>tt.includes(t)))
+    return {kind:'school',label:'同流派',gain:CONFIG.absorb_gain_tag};
+  return {kind:'other',label:'其他',gain:CONFIG.absorb_gain_other};
 }
 function absorbSim(target,food,xpMul){
   const rel=absorbRelation(target,food);
-  const gain=Math.round(rel.gain*(xpMul||1)); /* 吞噬核心使进度翻倍 */
+  const gain=Math.round(rel.gain*CONFIG.absorb_star_mult[food.star]*(xpMul||1));
   let star=target.star,prog=(target.xp||0)+gain,ups=0;
   while(star<3&&prog>=100){prog-=100;star++;ups++;}
-  /* 刻印转移/叠级，槽满折算+10%进度 */
   const impGain=[];let impBonus=0;
   const cur=Object.assign({},target.imprints);
   for(const k of Object.keys(food.imprints||{})){
@@ -538,13 +597,14 @@ function absorbSim(target,food,xpMul){
     while(star<3&&prog>=100){prog-=100;star++;ups++;}
   }
   let goldRefund=0;
-  if(star>=3){goldRefund=Math.floor(prog*.8);prog=0;}
-  if(impBonus&&star>=3&&ups===0)goldRefund+=Math.floor(impBonus*.8);
-  const fStarMul=[1,1,1.95,3.5][effStar(food)];
-  const inheritDmgGain=Math.round(CLASSES[food.cls].dmg*RARITY[food.rarity].mul*fStarMul*.15*10)/10;
-  const inheritHpGain=Math.round(CLASSES[food.cls].hp*RARITY[food.rarity].mul*fStarMul*.15);
+  if(star>=3){goldRefund=Math.floor(prog*.5);prog=0;} /* 溢出返金防刷钱循环 */
+  if(impBonus&&star>=3&&ups===0)goldRefund+=Math.floor(impBonus*.5);
+  const fStarMul=CONFIG.star_mult[effStar(food)];
+  const inheritDmgGain=Math.round(CLASSES[food.cls].dmg*RARITY[food.rarity].mul*fStarMul*CONFIG.inherit_ratio*10)/10;
+  const inheritHpGain=Math.round(CLASSES[food.cls].hp*RARITY[food.rarity].mul*fStarMul*CONFIG.inherit_ratio);
   return {rel,gain,star,ups,impGain,progressBefore:target.xp||0,
-    progressAfter:prog,goldRefund,inheritDmgGain,inheritHpGain};
+    progressAfter:prog,goldRefund,inheritDmgGain,inheritHpGain,
+    fullStar:target.star>=3};
 }
 /* 吸收预览（防误操作确认弹窗用） */
 function absorbPreview(target,food,xpMul){return absorbSim(target,food,xpMul);}
@@ -593,66 +653,88 @@ function targetsInRange(u,p,enemies,expanded){
     Math.hypot(e.x-p.x,e.y-p.y)<=range+(e.r||20)&&
     (!melee||e.row===u.row||(expanded&&Math.abs(e.row-u.row)<=1))&&
     (!e.fly||!melee));
-  list.sort((a,b)=>u.cls==='assassin'?a.hp-b.hp:a.x-b.x);
+  list.sort((a,b)=>{
+    if(u.cls==='assassin')return a.hp-b.hp; /* 霜语挑残血 */
+    if(u.cls==='archer'){ /* 弩炮优先近水晶威胁，其次高血 */
+      const nearA=a.x<150?0:1,nearB=b.x<150?0:1;
+      return nearA-nearB||b.hp-a.hp;
+    }
+    return a.x-b.x;
+  });
   return list;
 }
-/* 羁绊：按不同分支计数 */
+/* 流派羁绊：按场上同标签守卫数量计数，2/4激活（tier 1/2） */
 function factionTiers(units){
-  const seen={};
-  for(const u of units){
-    if(!u.branch)continue;
-    const br=CLASSES[u.cls].branches.find(b=>b.id===u.branch);
-    if(!br)continue;
-    seen[br.faction]=seen[br.faction]||new Set();
-    seen[br.faction].add(u.branch);
-  }
+  const counts={};
+  for(const f of Object.keys(FACTIONS))counts[f]=0;
+  for(const u of units)for(const t of unitTags(u))if(counts[t]!==undefined)counts[t]++;
   const out={};
   for(const f of Object.keys(FACTIONS)){
-    const n=seen[f]?seen[f].size:0;
-    out[f]=n>=3?2:n>=2?1:0;
-    out[f+'Count']=n;
+    out[f]=counts[f]>=4?2:counts[f]>=2?1:0;
+    out[f+'Count']=counts[f];
   }
   return out;
 }
+/* 单章10波五段：1~2开荒 / 3~4机制考验 / 5~6中期波峰+精英 / 7~8高压混编 / 9~10 Boss决战。
+   跨章倍率 chapter_hp_scale=1.3、chapter_atk_scale=1.25，章内每波约+10%/+8%，
+   前 early_wave_grace_waves=2 波额外宽限；无尽10波一循环继续递增。 */
 function waveComposition(chapter,wave,diff){
   const list=[];
-  let scale=(1+(Math.min(wave,14)-1)*.14)*CHAPTERS[chapter].mul*diff.hp;
-  if(wave>10)scale*=Math.pow(1.10,wave-10); /* 无尽递增 */
-  const pw=wave>10?((wave-1)%10)+1:wave; /* 10波一循环的节奏型 */
-  const cw=Math.min(wave,16); /* 数量封顶，靠强度递增 */
+  const pw=wave>10?((wave-1)%10)+1:wave;
+  const endlessMul=wave>10?Math.pow(1.10,wave-10):1;
+  /* 基础强度系数2.3/1.35：倍率关系仍严格按1.3/1.25递进 */
+  let scale=2.3*Math.pow(CONFIG.chapter_hp_scale,chapter)*(1+(pw-1)*.10)*diff.hp*endlessMul;
+  let atkScale=1.35*Math.pow(CONFIG.chapter_atk_scale,chapter)*(1+(pw-1)*.08)*diff.dmg*endlessMul;
+  if(pw<=CONFIG.early_wave_grace_waves){scale*=.92;atkScale*=.94;}
   const add=(type,n)=>{for(let i=0;i<n;i++)list.push(type);};
-  const ch=chapter;
+  const ch=chapter,extra=ch; /* 章节越高数量略增，靠机制组合加压 */
   if(pw===10){
-    list.push({boss:true,...CHAPTERS[ch].boss});
-    add(pick(['slime','skeleton','goblin']),5);
-    if(ch>=1)add('imp',4); if(ch>=2)add('wraith',3);
+    list.push({boss:true,type:'boss',...CHAPTERS[ch].boss});
+    add('slime',4);add('goblin',3);
+    if(ch>=1)add('imp',4); if(ch>=2){add('wraith',3);add('shaman',1);}
+  } else if(pw===9){
+    add('orc',2+extra);add('goblin',6);add('bat',4);add('skeleton',5);
+    if(ch>=1)add('imp',4); if(ch>=2){add('voidknight',2);add('shaman',2);}
+    if(ch===0)add('golem',1);
+  } else if(pw===8){
+    add('orc',2);add('skeleton',6);add('bat',5);add('goblin',4);
+    if(ch>=1){add('imp',5);add('lavagolem',1);}
+    if(ch>=2){add('wraith',4);add('shaman',2);add('voidknight',1);}
+  } else if(pw===7){
+    add('goblin',6);add('bat',6);add('skeleton',5);add('orc',1+extra);
+    if(ch>=1)add('imp',5);
+    if(ch>=2){add('wraith',3);add('shaman',1);}
+  } else if(pw===6){
+    /* 精英小首领（试炼Boss变体，强度约55%） */
+    const tb=CHAPTERS[ch].trialBoss;
+    list.push({boss:true,trial:true,elite:true,type:'boss',...tb,
+      name:'精英·'+tb.name,hp:Math.round(tb.hp*.55),gold:Math.round(tb.gold*.7)});
+    add('skeleton',5);add('goblin',4);
+    if(ch>=1)add('imp',3); if(ch>=2)add('wraith',2);
   } else if(pw===5){
-    list.push({boss:true,trial:true,...CHAPTERS[ch].trialBoss});
-    add('skeleton',4); add('goblin',3);
+    list.push({boss:true,trial:true,type:'boss',...CHAPTERS[ch].trialBoss});
+    add('skeleton',4);add('goblin',3);
     if(ch>=1)add('imp',3); if(ch>=2)add('voidknight',1);
-  } else if(pw%5===3){
-    add('bat',5+cw);add('goblin',3+Math.floor(cw/2));
-    if(ch>=1)add('imp',cw); if(ch>=2)add('wraith',Math.floor(cw/2));
-  } else if(pw%5===4){
-    add('orc',2+Math.floor(cw/3));add('shaman',1+Math.floor(cw/5));add('skeleton',3+cw);
-    if(ch>=1)add('lavagolem',1); if(ch>=2)add('voidknight',2);
+  } else if(pw===4){
+    add('orc',2);add('skeleton',5);add('bat',4);add('goblin',3);
+    if(ch>=1)add('imp',3);
+    if(ch>=2){add('shaman',1);add('voidknight',1);}
+  } else if(pw===3){
+    /* 首批重甲盾卫：引导吸收/重转补强 */
+    add('orc',1);add('skeleton',5);add('goblin',4);
+    if(ch>=1)add('imp',3);
+    if(ch>=2)add('wraith',2);
+  } else if(pw===2){
+    add('slime',6);add('goblin',4);add('skeleton',2);
+    if(ch>=1)add('imp',2);
+    if(ch>=2)add('wraith',1);
   } else {
-    add('slime',5+cw);
-    if(cw>=2)add('goblin',3+cw);
-    if(cw>=3)add('skeleton',2+Math.floor(cw*.8));
-    if(cw>=6)add('bat',Math.floor(cw*.7));
-    if(cw>=7)add('orc',Math.floor(cw/3));
-    if(cw>=8)add('shaman',Math.floor(cw/4));
-    if(cw>=9)add('golem',1);
-    if(ch>=1&&cw>=2)add('imp',2+cw);
-    if(ch>=1&&cw>=7)add('lavagolem',Math.floor(cw/4));
-    if(ch>=2&&cw>=3)add('wraith',Math.floor(cw*.8));
-    if(ch>=2&&cw>=6)add('voidknight',Math.floor(cw/3));
+    add('slime',6);add('goblin',2);
+    if(ch>=1)add('imp',1);
+    if(ch>=2)add('skeleton',2);
   }
-  return {list,scale};
+  return {list,scale,atkScale,hpScale:scale};
 }
-
-
 /* ================= 成就 / 每日挑战 / 存档兼容 ================= */
 const ACHIEVEMENTS=[
 {id:'firstWin',name:'首战告捷',desc:'赢下任意一波战斗'},
@@ -893,7 +975,7 @@ function startGame(P){
     if(!G)return {};
     const ft=factionTiers(G.units);
     return {dmgMul:G.armyDmg*(G.cores.includes('blood')?1+.5*(1-G.baseHp/G.baseMax):1),
-      rateMul:G.armyRate,critAdd:G.armyCrit+(ft.wild>=2?.10:0),
+      rateMul:G.armyRate*(G.hasteT>0?1.2:1),critAdd:G.armyCrit,
       lifestealAdd:G.armyLifesteal,
       rareAdd:G.rareAdd+(meta.levels.luck||0)*.02+(G.cores.includes('prism')?.08:0),
       legendAdd:G.cores.includes('prism')?.04:0,
@@ -920,7 +1002,8 @@ function startGame(P){
       nudgesLeft:1,blastMode:false,
       lockedIdx:-1,lockedSym:null,slotMode:null,rerollsLeft:2,settledLineKeys:[],
       pityKey:null,pityMisses:0,pityCell:-1,tiltMisses:0,tiltReady:false,
-      emergencyUsed:false,crystalFlash:0,waveStartData:null,chapterStartData:null,
+      emergencyUsed:false,crystalFlash:0,hasteT:0,shopT:0,swapMode:false,pityDeferred:false,
+      waveStartData:null,chapterStartData:null,
       units:[],enemies:[],projectiles:[],spawnQueue:[],spawnT:0,
       selected:null,shop:[],coreChoices:[],branchQueue:[],cores:[],
       armyDmg:1,armyRate:1,armyCrit:0,armyLifesteal:0,rareAdd:0,
@@ -944,13 +1027,17 @@ function startGame(P){
       for(const [cls,rarity,star,branch] of squad){
         const u=makeUnit(cls,rarity,mods());
         u.star=star;u.branch=branch;
-        if(star>1){u.sealed=true;u.sealLayers=0;} /* 老兵封印：转动/吸收逐步解封 */
+        if(star>1)u.awaken=0; /* 老兵共鸣唤醒：初醒之影起步 */
         recalcUnit(u,mods());u.hp=u.maxHp;
         placeUnit(u);
       }
       G.gold+=40*chapter;G.essence+=15*chapter;
-      if(mode==='campaign')
-        G.msg='老兵小队已集结（2星老兵封印中，转动/吸收解封）。转动老虎机继续扩军！';
+      if(mode==='campaign'){
+        /* 新章首波：首转免费且保证前排+输出连线 */
+        G.freeSpins=1;
+        G.grid=['warrior','warrior','warrior','archer','archer','joker','mage','knight','priest'];
+        G.msg='继承士兵处于【初醒之影】状态，转动轮盘、吸收单位或通关波次可加速觉醒。首转免费，已保证前排+输出连线！';
+      }
     }
     screen='game';particles=[];floaters=[];confirmBox=null;
     audio.bgm('battle');
@@ -1064,33 +1151,71 @@ function startGame(P){
     }
     return merged;
   }
-  /* 封印解封：每次转动全员+1层，吸收时目标额外+1层 */
-  function unsealStep(u,amount){
-    if(!u.sealed)return false;
-    u.sealLayers=(u.sealLayers||0)+(amount||1);
-    const need=sealNeedFor(u.star);
-    const done=u.sealLayers>=need;
-    if(done)u.sealed=false;
+  /* 共鸣唤醒：转动+15/重转+15/吸收+20(同名同流派+10)/过波+25 */
+  function awakenShock(u){
+    const p=cellPos(u.col,u.row);
+    ring(p.x,p.y,120,'#ffd76a');burst(p.x,p.y,'#ffd76a',44,1.6);
+    shake=Math.max(shake,7);sfx('jackpot');vibrate(60);
+    let hit=0;
+    for(const e of G.enemies.slice()){
+      if(!e.dead&&Math.hypot(e.x-p.x,e.y-p.y)<=130){e.x+=e.boss?14:42;hit++;
+        damageEnemy(e,60+G.wave*10,u);}
+    }
+    if(!hit){ /* 非战斗时觉醒震荡转为全队护盾增益 */
+      for(const a of G.units)a.shield=Math.max(a.shield||0,Math.round(a.maxHp*.1));
+      floater(W/2,GY+24,'觉醒震荡：全队护盾+10%','#ffd76a',15,true);
+    }
+  }
+  function gainAwakenUnit(u,amount){
+    if(u.awaken===null||u.awaken===undefined||u.awaken>=100)return false;
+    const before=awakenStage(u);
+    u.awaken=clamp(u.awaken+amount,0,100);
+    const after=awakenStage(u);
     recalcUnit(u,mods());
     const p=cellPos(u.col,u.row);
-    if(done){
-      floater(p.x,p.y-58,'封印解除！'+CLASSES[u.cls].name+'恢复'+u.star+'星',
-        '#8aff9a',15,true);
-      burst(p.x,p.y,'#8aff9a',30,1.4);sfx('levelup');
-      if(u.star===2&&!u.branch)G.branchQueue.push(u);
-    } else {
-      floater(p.x,p.y-52,'解封 '+u.sealLayers+'/'+need,'#bfe9ff',12);
+    if(after>before){
+      if(after>=2){
+        floater(p.x,p.y-62,'【'+CLASSES[u.cls].name+'】已【完全觉醒】！恢复完整星级与战力',
+          '#ffd76a',14,true);
+        G.msg='【'+CLASSES[u.cls].name+'】已【完全觉醒】！恢复完整星级与战力';
+        awakenShock(u);
+        if(u.star===2&&!u.branch)G.branchQueue.push(u);
+      } else {
+        floater(p.x,p.y-58,'【'+CLASSES[u.cls].name+'】进入【战意苏醒】状态（提升至 2 星强度）',
+          '#8aff9a',13,true);
+        G.msg='【'+CLASSES[u.cls].name+'】进入【战意苏醒】状态（提升至 2 星强度）';
+        burst(p.x,p.y,'#8aff9a',30,1.4);sfx('levelup');
+        if(!u.branch)G.branchQueue.push(u);
+      }
+      return true;
     }
-    return done;
+    floater(p.x,p.y-52,'共鸣 '+Math.round(u.awaken)+'/100 · '+AWAKEN_LABELS[after],'#bfe9ff',11.5);
+    return false;
   }
-  function unsealAll(amount){
-    for(const u of G.units.slice())if(u.sealed)unsealStep(u,amount||1);
+  function gainAwakenAll(amount){
+    for(const u of G.units.slice())gainAwakenUnit(u,amount);
+  }
+  function unsealStep(u,amount){return gainAwakenUnit(u,(amount||1)*15);}
+  function unsealAll(amount){gainAwakenAll((amount||1)*CONFIG.awaken_gain_spin);}
+  /* 永动轮盘2档：转动/吸收随机守卫回血+少量攻击 */
+  function perpetualTrigger(source){
+    const ft=factionTiers(G.units);
+    if(ft.perpetual<1||!G.units.length)return;
+    const u=pick(G.units);
+    const heal=Math.round(u.maxHp*.08);
+    u.hp=Math.min(u.maxHp,u.hp+heal);
+    u.bonusDmg=Math.min(30,(u.bonusDmg||0)+1.5);
+    recalcUnit(u,mods());
+    const p=cellPos(u.col,u.row);
+    floater(p.x,p.y-54,'永动轮盘：'+CLASSES[u.cls].name+' 回血+'+heal+' 攻击+1.5','#6fd66f',12,true);
   }
   /* ================= 局内存档 ================= */
   function serializeUnit(u){
     return {uid:u.uid,cls:u.cls,rarity:u.rarity,star:u.star,xp:u.xp,
       inheritHp:Math.round(u.inheritHp||0),inheritDmg:Math.round((u.inheritDmg||0)*10)/10,
-      sealed:!!u.sealed,sealLayers:u.sealLayers||0,
+      bonusDmg:Math.round((u.bonusDmg||0)*10)/10,
+      awaken:(u.awaken===undefined?null:u.awaken),
+      sealed:isAwakening(u),sealLayers:u.sealLayers||0,
       branch:u.branch,affixes:u.affixes.slice(),imprints:Object.assign({},u.imprints),
       col:u.col,row:u.row,hp:Math.max(1,Math.round(u.hp)),
       dmgDealtTotal:Math.round(u.dmgDealtTotal||0)};
@@ -1141,7 +1266,7 @@ function startGame(P){
     if(!overrides&&(G.phase==='battle'||G.spinAnim>0||confirmBox))return;
     writeRunSave(serializeRun(overrides));
   }
-  /* 跨章继承：选最多2名主力封印带入下一章，未带走折算补偿；
+  /* 跨章继承：选最多2名士兵共鸣唤醒带入下一章，未带走折算补偿；
      核心/金币/精华/军团强化保留，另有远征补给。 */
   function preselectCarry(all){
     return all.slice().sort((a,b)=>
@@ -1152,18 +1277,22 @@ function startGame(P){
   function transitionSave(selected,all,baseGold,baseEssence){
     const next=G.chapter+1;
     const units=all.filter(u=>selected.includes(u.uid)).map(c=>
-      Object.assign({},c,{hp:null,sealed:c.star>1,sealLayers:0}));
+      Object.assign({},c,{hp:null,xp:0,bonusDmg:0,
+        /* 历史吸收加成50%折算，临时增益与吸收进度清零 */
+        inheritHp:Math.round((c.inheritHp||0)*CONFIG.cross_chapter_absorb_keep_ratio),
+        inheritDmg:Math.round((c.inheritDmg||0)*CONFIG.cross_chapter_absorb_keep_ratio*10)/10,
+        awaken:c.star>1?0:null,sealed:c.star>1,sealLayers:0}));
     let compGold=0,compEssence=0;
     for(const u of all)if(!selected.includes(u.uid)){
       const c=compensationFor(u);compGold+=c.gold;compEssence+=c.essence;
     }
-    const grid=[];
-    for(let i=0;i<9;i++)grid.push(rollSymbol(meta.cleared,1));
+    /* 新章首转保证基础前排+输出连线（铁盾三连+弩炮连线） */
+    const grid=['warrior','warrior','warrior','archer','archer','joker','mage','knight','priest'];
     const d={v:1,savedAt:Date.now(),mode:'campaign',chapter:next,
       machine:G.machine,wave:1,clearedWaves:0,
       gold:baseGold+60+compGold,essence:baseEssence+25+compEssence,
       baseHp:G.baseMax,baseMax:G.baseMax,shield:G.shield,
-      phase:'spin',spinsLeft:6,spinCount:0,bonusSpins:0,freeSpins:0,
+      phase:'spin',spinsLeft:6,spinCount:0,bonusSpins:0,freeSpins:1,
       grid,losingStreak:0,totalSpins:G.totalSpins,
       nudgesLeft:1+(G.nudgeBonus||0),nudgeBonus:G.nudgeBonus||0,
       lockedIdx:-1,lockedSym:null,rerollsLeft:2,settledLineKeys:[],
@@ -1178,9 +1307,9 @@ function startGame(P){
       noLeakStreak:0,quests:pickQuests().map(q=>({id:q.id,done:false})),
       questProgress:{},trialSeen:false,bossSeen:false,pulseCd:0,
       branchQueue:[],lastDamage:[],
-      msg:'主力保留！'+units.length+'名守卫封印进入'+CHAPTERS[next].short+
-        '（转动/吸收解封），未带走补偿金币+'+compGold+' 精华+'+compEssence+
-        '，远征补给金币+60 精华+25，水晶已回满。',
+      msg:'继承士兵处于【初醒之影】状态，转动轮盘、吸收单位或通关波次可加速觉醒。'+
+        '未带走补偿金币+'+compGold+' 精华+'+compEssence+
+        '，远征补给金币+60 精华+25，水晶已回满，首转免费。',
       transition:true,introSeen:false,waveStart:null,chapterStart:null};
     const strip=Object.assign({},d,{waveStart:null,chapterStart:null});
     d.waveStart=strip;d.chapterStart=strip;
@@ -1196,7 +1325,7 @@ function startGame(P){
     if(!carryState)return;
     if(carryState.selected.has(uid))carryState.selected.delete(uid);
     else if(carryState.selected.size>=2){
-      sfx('error');vibrate(40);showToast('最多带入2名主力，先取消一名');return;
+      sfx('error');vibrate(40);showToast('可选择最多 2 名士兵带入下一章，请先取消一名');return;
     } else carryState.selected.add(uid);
     sfx('click');
   }
@@ -1207,7 +1336,7 @@ function startGame(P){
       carryState.baseGold,carryState.baseEssence));
     carryState=null;
     screen='over';sfx('ding');vibrate(40);
-    showToast('已确认：'+sel.length+'名主力封印带入下一章');
+    showToast('已确认：'+sel.length+'名士兵带入下一章（共鸣唤醒）');
   }
   function restoreRun(d,machineOverride,opts){
     if(!d)return false;
@@ -1216,7 +1345,8 @@ function startGame(P){
     const validSym=x=>x==='joker'||!!CLASSES[x];
     G={chapter:d.chapter,machine:machineOverride||d.machine||'nudge',
       mode:d.mode==='endless'?'endless':'campaign',dailyDate:todayStr(),
-      wave:Math.max(1,d.wave||1),clearedWaves:d.clearedWaves||0,
+      wave:d.mode==='endless'?Math.max(1,d.wave||1):clamp(d.wave||1,1,10), /* 旧存档波次迁移封顶10 */
+      clearedWaves:d.clearedWaves||0,
       pulseCd:d.pulseCd||0,lastDamage:d.lastDamage||[],
       gold:d.gold||0,essence:d.essence||0,
       baseMax:d.baseMax||(20+(lv.hp||0)*3),
@@ -1235,7 +1365,7 @@ function startGame(P){
       pityKey:d.pityKey||null,pityMisses:d.pityMisses||0,
       pityCell:d.pityCell!==undefined?d.pityCell:-1,
       tiltMisses:d.tiltMisses||0,tiltReady:!!d.tiltReady,
-      emergencyUsed:!!d.emergencyUsed,crystalFlash:0,
+      emergencyUsed:!!d.emergencyUsed,crystalFlash:0,hasteT:0,shopT:0,swapMode:false,pityDeferred:false,
       waveStartData:d.waveStart||null,chapterStartData:d.chapterStart||null,
       units:[],enemies:[],projectiles:[],spawnQueue:[],spawnT:0,
       selected:null,
@@ -1267,10 +1397,14 @@ function startGame(P){
       /* 旧存档经验值(0~259)按比例换算为吸收进度(0~100) */
       const prog0=star0>=3?0:clamp(Math.round((su.xp||0)>100?
         (su.xp||0)/xpNeed(star0)*100:(su.xp||0)),0,99);
+      /* 旧封印字段迁移为共鸣值：每层约18共鸣，封顶69（未完全觉醒） */
+      const awaken0=su.awaken!==undefined&&su.awaken!==null?clamp(su.awaken,0,100):
+        su.sealed?clamp((su.sealLayers||0)*18,0,69):null;
       const u={uid:su.uid||++maxUid,cls:su.cls,
         rarity:clamp(su.rarity||0,0,3),star:star0,xp:prog0,
         inheritHp:su.inheritHp||0,inheritDmg:su.inheritDmg||0,
-        sealed:!!su.sealed,sealLayers:su.sealLayers||0,
+        bonusDmg:su.bonusDmg||0,awaken:awaken0,gearT:3,
+        sealed:false,sealLayers:su.sealLayers||0,
         branch:(su.branch&&CLASSES[su.cls].branches.some(b=>b.id===su.branch))?
           su.branch:null,
         affixes:(su.affixes||[]).filter(a=>AFFIXES.some(x=>x.id===a)),
@@ -1346,21 +1480,22 @@ function startGame(P){
     G.msg='已撤销「'+snap.label+'」。';
     saveRun();
   }
-  function spinCost(){
-    if(G.freeSpins>0)return 0;
-    const base=Math.max(3,10+G.spinCount*6-(meta.levels.discount||0));
-    return G.lockedIdx>=0?Math.ceil(base*1.4):base; /* 锁轴转动费用+40% */
+  function spinCostParts(){
+    const base=Math.max(3,10+G.spinCount*6+Math.floor((G.wave-1)*1.5)-(meta.levels.discount||0));
+    const total=G.lockedIdx>=0?Math.ceil(base*1.4):base; /* 锁轴转动费用+40% */
+    return {base,total,extra:total-base};
   }
+  function spinCost(){return G.freeSpins>0?0:spinCostParts().total;}
   function rerollCost(){return G.rerollsLeft>=2?15:35;} /* 每波2次：15/35金币 */
   function doSpin(){
     if(G.phase!=='spin'||G.spinAnim>0)return;
     if(G.spinsLeft<=0){sfx('error');vibrate(40);showToast('本波转动次数已用完');return;}
     const cost=spinCost();
-    if(G.gold<cost){sfx('error');vibrate(60);G.msg='金币不足！开始战斗赚取金币吧。';return;}
+    if(G.gold<cost){sfx('error');vibrate(60);G.msg='金币不足，击败敌人或清理波次可获取金币';showToast('金币不足，击败敌人或清理波次可获取金币');return;}
     snapshot('转动');
     G.gold-=cost;if(G.freeSpins>0)G.freeSpins--;
     G.spinsLeft--;G.spinCount++;G.totalSpins++;
-    G.slotMode=null;G.blastMode=false;G.pityCell=-1;G.settledLineKeys=[];
+    G.slotMode=null;G.blastMode=false;G.pityCell=-1;G.pityDeferred=false;G.settledLineKeys=[];
     /* 品质倾斜：聚能蓄满时主力职业权重翻倍 */
     let boost=null;
     if(G.tiltReady){
@@ -1380,13 +1515,15 @@ function startGame(P){
     const pityTarget=findPityTarget(G.units);
     if(pityTarget){
       if(G.pityKey!==pityTarget.key){G.pityKey=pityTarget.key;G.pityMisses=0;}
+      if(G.pityMisses>=4&&grid.includes(pityTarget.cls))G.pityDeferred=false;
       if(G.pityMisses>=4&&!grid.includes(pityTarget.cls)){
         const winCells=new Set(evaluateLines(grid,G.lockedIdx).lines.flatMap(l=>l.line));
         let idx=grid.findIndex((sym,i)=>i!==G.lockedIdx&&sym!=='joker'&&!winCells.has(i));
         if(idx<0)idx=grid.findIndex((sym,i)=>i!==G.lockedIdx&&sym!=='joker');
         if(idx>=0){
           grid[idx]=pityTarget.cls;G.pityCell=idx;G.pityFired=true;
-        } /* 否则顺延：pityMisses保持>=4，下转再触发 */
+          G.msg='检测到差 1 个即可升星，本轮已为你锁定共鸣目标！';
+        } else {G.pityDeferred=true;G.msg='高阶优先，保底顺延';}
       }
     } else {G.pityKey=null;G.pityMisses=0;}
     /* 开局保底：前两转全输，第三转必中 */
@@ -1432,23 +1569,24 @@ function startGame(P){
       const names=[];
       for(const l of lines){
         const cls=l.cls||pick(unlockedClasses(meta.cleared));
-        let rarity=rollRarity(mods());
-        if(l.jokers===3)rarity=Math.max(rarity,2);
-        else if(l.jokers>0&&Math.random()<.5)rarity=Math.min(2,rarity+1);
+        /* 含锁定格连线：只召唤基础守卫，无稀有暴击/双线等额外奖励 */
+        let rarity=l.locked?0:rollRarity(mods());
+        if(!l.locked&&l.jokers===3)rarity=Math.max(rarity,2);
+        else if(!l.locked&&l.jokers>0&&Math.random()<.5)rarity=Math.min(2,rarity+1);
         summon(cls,rarity);
-        names.push(CLASSES[cls].name);
-        if(G.cores.includes('echo')&&Math.random()<.3){summon(cls,0);
+        names.push(CLASSES[cls].name+(l.locked?'（锁轴基础）':''));
+        if(!l.locked&&G.cores.includes('echo')&&Math.random()<.3){summon(cls,0);
           floater(W/2,262,'双线共鸣！','#9adfff',14,true);}
       }
       let extra='';
-      if(G.lockedIdx<0){ /* 锁定格不参与额外奖励判定 */
-        if(res.lines.length>=3){G.gold+=25;extra=' 多线金币+25';}
-        if(res.lines.length>=5){G.essence+=2;extra+=' 精华+2';}
-      }
+      const freeLines=lines.filter(l=>!l.locked).length;
+      if(freeLines>=3){G.gold+=25;extra=' 多线金币+25';}
+      if(freeLines>=5){G.essence+=2;extra+=' 精华+2';}
+      if(lines.some(l=>l.locked))extra+='（锁轴连线无额外奖励）';
       G.msg=(source==='nudge'?'微调凑线：':source==='blast'?'爆破凑线：':
         source==='reroll'?'重转凑线：':'连线成功：')+
         names.join('、')+' 加入防线！'+extra;
-      if(lines.length>=2)questEvent('twoline',1);
+      if(lines.filter(l=>!l.locked).length>=2)questEvent('twoline',1);
       G.losingStreak=0;
       return true;
     }
@@ -1472,8 +1610,8 @@ function startGame(P){
     if(pityTarget){
       if(G.pityKey!==pityTarget.key){G.pityKey=pityTarget.key;G.pityMisses=0;}
       if(G.grid.includes(pityTarget.cls)){
-        if(G.pityCell>=0)G.msg='★ 升星保底触发！'+CLASSES[pityTarget.cls].name+
-          '共鸣出现，凑齐三连即可升星。';
+        if(G.pityCell>=0)G.msg='检测到差 1 个即可升星，本轮已为你锁定共鸣目标！'+
+          CLASSES[pityTarget.cls].name+'共鸣出现，凑齐三连即可升星。';
         G.pityMisses=0;
       } else G.pityMisses++;
     } else {G.pityKey=null;G.pityMisses=0;}
@@ -1489,9 +1627,10 @@ function startGame(P){
         showToast('聚能蓄满：下转主力倾斜');
       }
     }
-    /* 锁轴在本次转动后消耗；解封进度+1层 */
+    /* 锁轴在本次转动后消耗；转动共鸣+15，永动轮盘触发 */
     if(G.lockedIdx>=0){G.lockedIdx=-1;G.lockedSym=null;}
-    unsealAll(1);
+    gainAwakenAll(CONFIG.awaken_gain_spin);
+    perpetualTrigger('spin');
     if(G.gold>=220)questEvent('rich',220);
     saveRun();
   }
@@ -1502,12 +1641,17 @@ function startGame(P){
       G.lockedIdx=-1;G.lockedSym=null;G.slotMode=null;
       sfx('click');showToast('已取消锁定');saveRun();return true;
     }
+    if(G.lockedIdx>=0){
+      sfx('error');vibrate(40);
+      showToast('最多只能锁定 1 个槽位，请先解锁当前锁定槽');
+      G.msg='最多只能锁定 1 个槽位，请先解锁当前锁定槽';return false;
+    }
     snapshot('锁轴');
     G.lockedIdx=idx;G.lockedSym=G.grid[idx];G.slotMode=null;
     sfx('ding');vibrate(25);
     const sym=G.lockedSym==='joker'?'小丑':CLASSES[G.lockedSym].name;
-    showToast('已锁定「'+sym+'」，下次转动费用+40%');
-    G.msg='已锁定一格「'+sym+'」：下次转动保留它（费用+40%，不参与大奖/多线奖励）。';
+    showToast('已锁定「'+sym+'」，锁定加成 +40% 金币');
+    G.msg='已锁定一格「'+sym+'」：转动轮盘含锁轴 +'+spinCostParts().extra+'金币，锁轴连线只召唤基础守卫、无额外奖励。';
     saveRun();return true;
   }
   /* 单槽重转：停稳后每波最多2次，15/35金币，锁定格不可重转 */
@@ -1515,11 +1659,17 @@ function startGame(P){
     if(G.phase!=='spin'||G.spinAnim>0)return false;
     if(G.spinCount<=0){sfx('error');showToast('先转动一次，停稳后再重转单槽');return false;}
     if(idx===G.lockedIdx){sfx('error');vibrate(40);showToast('锁定槽位不可重转');return false;}
-    if(G.rerollsLeft<=0){sfx('error');vibrate(40);showToast('本波单槽重转已用完');return false;}
+    if(G.rerollsLeft<=0){sfx('error');vibrate(40);showToast('本回合重转次数已用尽');G.msg='本回合重转次数已用尽';return false;}
     const cost=rerollCost();
     if(G.gold<cost){sfx('error');vibrate(50);showToast('金币不足，重转需'+cost+'金');return false;}
     snapshot('单槽重转');
     G.gold-=cost;G.rerollsLeft--;G.slotMode=null;
+    if(factionTiers(G.units).perpetual>=2){ /* 永动4档重转返金 */
+      const refund=Math.round(cost*.3);G.gold+=refund;
+      floater(W/2,262,'永动轮盘：重转返金+'+refund,'#6fd66f',13,true);
+    }
+    gainAwakenAll(CONFIG.awaken_gain_reroll);
+    perpetualTrigger('reroll');
     if(G.pityCell===idx)G.pityCell=-1;
     G.grid[idx]=rollSymbol(meta.cleared,mods().jokerMul);
     sfx('nudge');vibrate(25);
@@ -1599,22 +1749,23 @@ function startGame(P){
       saveRun({phase:'spin',spinsLeft:0,
         msg:'已恢复到第 '+G.wave+' 波开战前，布阵后点「开始战斗」重新迎战。'});
       const comp=waveComposition(G.chapter,G.wave,G.diff);
-      G.spawnQueue=assignRows(comp.list);G.waveScale=comp.scale;G.spawnT=.4;
+      G.spawnQueue=assignRows(comp.list);G.waveScale=comp.scale;G.waveAtkScale=comp.atkScale;G.spawnT=.4;
       for(const u of G.units)u.dmgDealtWave=0;
       G.pulseCd=Math.max(0,G.pulseCd-6);
-      G.phase='battle';G.selected=null;G.winLines=[];G.leaksThisWave=0;G.undoStack=[];
+      G.phase='battle';G.battleT=0;G.selected=null;G.winLines=[];G.leaksThisWave=0;G.undoStack=[];
       if(G.cores.includes('fort')&&G.baseHp<G.baseMax){
         G.baseHp=Math.min(G.baseMax,G.baseHp+2);
         floater(44,GY+56,'堡垒核心 +2','#8aff9a',13);}
       if(G.cores.includes('blood')&&G.baseHp<G.baseMax*.5)
         floater(W/2,GY+16,'血怒核心：全军伤害提升！','#ff8a8a',14,true);
-      /* 王庭羁绊：开局护盾 */
+      /* 钢铁防线2档：全队12%最大生命开局护盾 */
       const ft=factionTiers(G.units);
-      if(ft.court>0){for(const u of G.units)
-        u.shield=Math.round(u.maxHp*(ft.court>=2?.25:.15));
-        floater(W/2,GY+38,'王庭羁绊：全军护盾','#ffd76a',14,true);}
-      for(const u of G.units){u.forestHealed=false;u.undyingUsed=false;}
+      if(ft.steel>0){for(const u of G.units)
+        u.shield=Math.max(u.shield||0,Math.round(u.maxHp*.12));
+        floater(W/2,GY+38,'钢铁防线：全队护盾12%','#ffd76a',14,true);}
+      for(const u of G.units){u.undyingUsed=false;u.gearT=3;}
       G.msg=G.wave%10===0?'! Boss 来袭！守住水晶，脉冲留给关键时刻！':
+        G.wave%10===6?'! 精英小首领压阵！中期波峰，检验流派成型！':
         G.wave%10===5?'! 试炼波！强敌压境！':
         '第 '+G.wave+' 波敌人进攻！（战斗中布阵锁定）';
       if(G.wave%10===0){sfx('boss');audio.bgm('boss');shake=Math.max(shake,8);}
@@ -1632,9 +1783,10 @@ function startGame(P){
   function spawnEnemy(spec,rowOverride){
     let e;
     if(spec.boss){
-      const bs=.55+.45*G.waveScale;
-      e={boss:true,trial:!!spec.trial,name:spec.name,skill:spec.skill,
-        maxHp:spec.hp*bs,hp:spec.hp*bs,speed:spec.speed,dmg:spec.dmg*G.diff.dmg,
+      const bs=.82+.18*G.waveScale; /* Boss基础值已含章节强度，温和缩放 */
+      e={boss:true,trial:!!spec.trial,elite:!!spec.elite,type:'boss',name:spec.name,skill:spec.skill,
+        maxHp:spec.hp*bs,hp:spec.hp*bs,speed:spec.speed,
+        dmg:spec.dmg*G.diff.dmg*(1+((G.wave-1)%10)*.05),armor:spec.armor||0,
         color:spec.color,gold:spec.gold,x:W+18,row:1,cd:0,slowT:0,slowMul:1,
         poisonT:0,poisonDps:0,shield:spec.skill==='shield'?.45:0,
         summonT:5,atkAnim:0,hurt:0,r:32,knockX:0,flash:0,
@@ -1644,8 +1796,9 @@ function startGame(P){
       if(spec.skill==='enrage'){e.warnT=2.2;e.warnText='预警：低血量将狂暴加速！';}
     } else {
       const b=ENEMIES[spec];
-      e={type:spec,name:b.name,maxHp:b.hp*G.waveScale,hp:b.hp*G.waveScale,
-        speed:b.speed*rnd(.9,1.1),dmg:b.dmg*G.diff.dmg*(1+(G.wave-1)*.06),
+      e={type:spec,etype:b.type,name:b.name,maxHp:b.hp*G.waveScale,hp:b.hp*G.waveScale,
+        speed:b.speed*rnd(.9,1.1),dmg:b.dmg*(G.waveAtkScale||1),
+        armor:b.armor||0,castCd:rnd(2,4),exploded:false,
         color:b.color,gold:b.gold,fly:!!b.fly,healer:!!b.healer,
         x:W+26,row:rowOverride!==undefined?rowOverride:irnd(0,2),cd:0,slowT:0,slowMul:1,poisonT:0,poisonDps:0,
         healCd:2,atkAnim:0,hurt:0,r:21,knockX:0,flash:0,trigT:0};
@@ -1653,21 +1806,28 @@ function startGame(P){
     e.y=GY+e.row*100+50;
     G.enemies.push(e);
   }
-  function damageEnemy(e,amount,src){
+  function damageEnemy(e,amount,src,opts){
     if(e.dead)return;
-    if(e.shield)amount*=1-e.shield;
+    opts=opts||{};
     const ft=mods().faction;
-    const wildHit=ft.wild>0&&e.hp<e.maxHp*.4;
-    const arcaneHit=ft.arcane>0&&src&&src.flags.splash;
-    if(wildHit)amount*=1+(ft.wild>=2?.45:.25);
-    if(arcaneHit)amount*=1+(ft.arcane>=2?.45:.25);
-    if((wildHit||arcaneHit)&&(e.trigT||0)<=0){
-      e.trigT=2.5;
-      floater(e.x,e.y-52,wildHit?'狂野斩杀！':'秘法增伤！',
-        wildHit?'#ff8a5c':'#b48cff',12,true);
-    }
+    if(e.shield)amount*=1-e.shield; /* Boss护盾 */
+    if(e.armor)amount*=1-e.armor; /* 重甲盾卫护甲 */
+    if(e.vulnT>0)amount*=1.15; /* 霜语易伤 */
     let crit=false;
-    if(src&&Math.random()<src.crit){amount*=1+src.critDmg;crit=true;}
+    if(src&&!opts.noCrit){
+      let critChance=src.crit;
+      /* 精准2档：对>60%血目标暴击+18% */
+      if(ft.precise>=1&&e.hp>e.maxHp*.6)critChance+=CONFIG.precise_crit_bonus;
+      if(Math.random()<critChance){amount*=1+src.critDmg;crit=true;
+        /* 精准4档：暴击附加3%最大生命，单次封顶 */
+        if(ft.precise>=2){
+          const extra=Math.min(e.maxHp*CONFIG.precise_execute_ratio,CONFIG.precise_execute_cap);
+          amount+=extra;
+          if((e.trigT||0)<=0){e.trigT=2.5;
+            floater(e.x,e.y-54,'精准点杀 +'+fmt(extra),'#7ad0ff',12,true);}
+        }
+      }
+    }
     e.hp-=amount;e.hurt=.16;e.flash=.09;
     if(src){src.dmgDealtWave=(src.dmgDealtWave||0)+amount;
       src.dmgDealtTotal=(src.dmgDealtTotal||0)+amount;}
@@ -1678,16 +1838,52 @@ function startGame(P){
     if(crit){hitstop=Math.max(hitstop,.045);sfx('crit');}
     else if(Math.random()<.4)sfx('hit');
     if(src&&src.lifesteal>0)src.hp=Math.min(src.maxHp,src.hp+amount*src.lifesteal);
+    if(src&&src.flags.shieldOnHit)
+      src.shield=Math.min(src.maxHp*.3,(src.shield||0)+amount*.12);
     if(src&&src.flags.poison){e.poisonT=3;e.poisonSrc=src;e.poisonDps=Math.max(e.poisonDps,src.dmg*.16*src.flags.poison);}
     if(src&&src.flags.slow){e.slowT=1.6;e.slowMul=1-src.flags.slow;}
+    if(src&&src.flags.vuln)e.vulnT=2.5;
     if(src&&src.flags.knock)e.x+=4*src.flags.knock;
     burst(e.x,e.y,crit?'#ffd76a':'#ff8a8a',crit?10:4,crit?1.5:1);
+    /* 轰炸2档：暴击额外20%范围溅射 */
+    if(crit&&src&&ft.bomb>=1&&!opts.noSplash){
+      let hits=0;
+      for(const o of G.enemies.slice())
+        if(!o.dead&&o!==e&&Math.hypot(o.x-e.x,o.y-e.y)<=58){hits++;
+          damageEnemy(o,amount*.2,src,{noCrit:true,noSplash:true});}
+      if(hits&&Math.random()<.5)
+        floater(e.x,e.y-66,'轰炸溅射！','#ff8a5c',12,true);
+      if(hits>=2)/* 含主目标≥3：轰炸4档返还冷却 */bombRefund(src);
+    }
     if(e.hp<=0)killEnemy(e,src);
+  }
+  /* 轰炸4档：范围命中≥3返还25%技能冷却（脉冲-5秒）与攻击冷却 */
+  function bombRefund(src){
+    if(factionTiers(G.units).bomb<2)return;
+    if(G.pulseCd>0)G.pulseCd=Math.max(0,G.pulseCd-PULSE_CD*.25);
+    if(src)src.cd=Math.max(0,(src.cd||0)*.75);
+    floater(W/2,GY+20,'轰炸清屏：冷却返还25%','#ff8a5c',12.5,true);
   }
   function killEnemy(e,src){
     if(e.dead)return;
     e.dead=true;G.kills++;
-    let g=Math.round(e.gold*G.diff.reward);
+    /* 裂变自爆：死亡爆炸伤及贴脸守卫并分裂出小史莱姆 */
+    if(e.etype==='splitter'&&!e.exploded){
+      e.exploded=true;
+      ring(e.x,e.y,64,'#ff7a3c');burst(e.x,e.y,'#ff7a3c',26,1.4);
+      floater(e.x,e.y-52,'裂变爆炸！','#ff7a3c',14,true);sfx('blast');
+      for(const u of G.units.slice()){
+        const p=cellPos(u.col,u.row);
+        if(Math.abs(p.y-e.y)<60&&Math.abs(p.x-e.x)<84)
+          hurtUnit(u,e.dmg*1.6,e);
+      }
+      if(G.phase==='battle'&&e.x>90){
+        spawnEnemy('slime',e.row);
+        const baby=G.enemies[G.enemies.length-1];
+        baby.x=e.x+18;baby.maxHp*=.6;baby.hp=baby.maxHp;
+      }
+    }
+    let g=Math.round(e.gold*.75*G.diff.reward);
     if(src&&src.flags.greedy)g+=src.flags.greedy;
     const es=Math.round((e.boss?32:e.gold*.55)*G.diff.reward*(1+(meta.levels.essence||0)*.1));
     G.gold+=g;G.essence+=es;G.earned+=g;
@@ -1709,7 +1905,10 @@ function startGame(P){
         const targets=u.flags.healAll?wounded:
           [wounded.slice().sort((a,b)=>a.hp/a.maxHp-b.hp/b.maxHp)[0]];
         for(const t of targets){
+          const before=t.hp;
           t.hp=Math.min(t.maxHp,t.hp+healAmt);
+          const overflow=healAmt-(t.hp-before); /* 圣辉溢出治疗转护盾 */
+          if(overflow>0)t.shield=Math.min(t.maxHp*.35,(t.shield||0)+overflow*.6);
           const tp=cellPos(t.col,t.row);
           floater(tp.x,tp.y-32,'+'+fmt(healAmt),'#8aff9a',13);
           burst(tp.x,tp.y,'#8aff9a',7,.8);
@@ -1748,34 +1947,36 @@ function startGame(P){
     return true;
   }
   function splash(center,src){
-    for(const e of G.enemies)
-      if(!e.dead&&e!==center&&Math.hypot(e.x-center.x,e.y-center.y)<=(src.flags.splash||44))
-        damageEnemy(e,src.dmg*.55,src);
+    const bombMul=factionTiers(G.units).bomb>=1?1.2:1; /* 轰炸2档技能溅射+20% */
+    let hits=1;
+    for(const e of G.enemies.slice())
+      if(!e.dead&&e!==center&&Math.hypot(e.x-center.x,e.y-center.y)<=(src.flags.splash||44)){
+        hits++;damageEnemy(e,src.dmg*.55*bombMul,src,{noSplash:true});}
+    if(hits>=3)bombRefund(src);
     burst(center.x,center.y,'#ffb02e',14,1.2);
     ring(center.x,center.y,src.flags.splash||44,'#ffb02e');
   }
   function hurtUnit(u,dmg,attacker){
+    const ft=factionTiers(G.units);
     if(u.shield>0){
+      if(ft.steel>=2)dmg*=.85; /* 钢铁4档护盾期减伤15% */
       const absorbed=Math.min(u.shield,dmg);
       u.shield-=absorbed;dmg-=absorbed;
+      if(u.shield<=0&&ft.steel>=2){ /* 碎盾震荡击退 */
+        const p0=cellPos(u.col,u.row);
+        ring(p0.x,p0.y,72,'#ffd76a');
+        floater(p0.x,p0.y-54,'钢铁碎盾震荡！','#ffd76a',12.5,true);
+        for(const e of G.enemies)if(!e.dead&&e.row===u.row&&Math.abs(e.x-p0.x)<110)
+          e.x+=e.boss?10:38;
+      }
       if(dmg<=0){floater(cellPos(u.col,u.row).x,cellPos(u.col,u.row).y-34,'护盾','#9adfff',11);return;}
     }
     if(u.flags.armor)dmg*=1-u.flags.armor;
-    const ft=factionTiers(G.units);
-    if(ft.court>=2)dmg*=.9;
     u.hp-=dmg;u.hurt=.2;
     const p=cellPos(u.col,u.row);
     floater(p.x,p.y-34,'-'+fmt(dmg),'#ff8a8a',12);
     if(u.flags.thorns&&attacker&&!attacker.dead)
       damageEnemy(attacker,dmg*u.flags.thorns,null);
-    /* 森语羁绊：低血回复 */
-    if(ft.forest>0&&!u.forestHealed&&u.hp>0&&u.hp<u.maxHp*.5){
-      u.forestHealed=true;
-      const heal=u.maxHp*(ft.forest>=2?.3:.18);
-      u.hp=Math.min(u.maxHp,u.hp+heal);
-      floater(p.x,p.y-52,'森语回复 +'+fmt(heal),'#8aff9a',13);
-      burst(p.x,p.y,'#6fd66f',16,1);
-    }
     if(u.hp<=0){
       if(u.flags.undying&&!u.undyingUsed){
         u.undyingUsed=true;u.hp=Math.round(u.maxHp*.25);
@@ -1792,7 +1993,9 @@ function startGame(P){
     }
   }
   function updateBattle(dt){
+    G.battleT=(G.battleT||0)+dt;
     G.pulseCd=Math.max(0,G.pulseCd-dt);
+    G.hasteT=Math.max(0,(G.hasteT||0)-dt);
     if(G.spawnQueue.length){
       G.spawnT-=dt;
       if(G.spawnT<=0){const q=G.spawnQueue.shift();
@@ -1804,7 +2007,23 @@ function startGame(P){
       u.windup=Math.max(0,u.windup-dt);u.hurt=Math.max(0,u.hurt-dt);
       u.retargetT=Math.max(0,(u.retargetT||0)-dt);
       if(u.flags.regen&&u.hp>0)u.hp=Math.min(u.maxHp,u.hp+u.maxHp*u.flags.regen*dt);
-      if(ft.forest>=2&&u.hp>0)u.hp=Math.min(u.maxHp,u.hp+u.maxHp*.006*dt);
+      /* 齿轮工匠：每7秒给最脆队友护盾并充能+1金币 */
+      if(u.flags.gear){
+        u.gearT=(u.gearT===undefined?3:u.gearT)-dt;
+        if(u.gearT<=0){u.gearT=7;
+          const ally=G.units.slice().sort((a,b)=>
+            (a.hp+(a.shield||0))/a.maxHp-(b.hp+(b.shield||0))/b.maxHp)[0];
+          if(ally){
+            const sh=Math.round(ally.maxHp*.08*(u.flags.gearShield||1));
+            ally.shield=Math.min(ally.maxHp*.4,(ally.shield||0)+sh);
+            G.gold+=1;
+            const ap=cellPos(ally.col,ally.row);
+            floater(ap.x,ap.y-50,'齿轮护盾+'+sh+' 金币+1','#d8a03c',11.5);
+            burst(ap.x,ap.y,'#d8a03c',8,.8);
+          }
+        }
+      }
+      if(u.cls==='priest'&&effStar(u)>=3&&u.hp>0)u.hp=Math.min(u.maxHp,u.hp+u.maxHp*.006*dt); /* 圣辉3星光环再生 */
       /* 防卡位：有敌人却1.5秒无可攻击目标，扩展索敌到邻路最近目标 */
       const p=cellPos(u.col,u.row);
       const hasTarget=u.cls==='priest'&&G.units.some(a=>a.hp<a.maxHp*.92)||
@@ -1837,7 +2056,7 @@ function startGame(P){
     for(const e of G.enemies.slice()){
       if(e.dead)continue;
       e.hurt=Math.max(0,e.hurt-dt);e.flash=Math.max(0,e.flash-dt);
-      e.trigT=Math.max(0,(e.trigT||0)-dt);
+      e.trigT=Math.max(0,(e.trigT||0)-dt);e.vulnT=Math.max(0,(e.vulnT||0)-dt);
       if(e.boss){
         e.warnT=Math.max(0,(e.warnT||0)-dt);
         if(e.skill==='summon'&&e.summonT<=1.3&&e.warnT<=0){
@@ -1861,7 +2080,18 @@ function startGame(P){
           const ally=G.enemies.filter(a=>!a.dead&&a!==e&&a.hp<a.maxHp)
             .sort((a,b)=>a.hp/a.maxHp-b.hp/b.maxHp)[0];
           if(ally){ally.hp=Math.min(ally.maxHp,ally.hp+ally.maxHp*.08);
-            floater(ally.x,ally.y-32,'治疗','#8aff9a',12);}}}
+            ally.shield=Math.max(ally.shield||0,.15); /* 干扰法术：治疗+护盾 */
+            floater(ally.x,ally.y-32,'干扰治疗+护盾','#8aff9a',12);}}}
+      if(e.etype==='disrupt'&&!e.healer){ /* 虚空怨灵：沉默守卫 */
+        e.castCd-=dt;
+        if(e.castCd<=0){e.castCd=4.5;
+          const targets=G.units.filter(u=>Math.abs(u.row-e.row)<=1);
+          if(targets.length){const t=pick(targets);t.cd+=1.5;
+            const tp=cellPos(t.col,t.row);
+            floater(tp.x,tp.y-54,'被沉默！','#9a7aff',13,true);
+            burst(tp.x,tp.y,'#9a7aff',10,1);}
+        }
+      }
       if(e.boss&&e.skill==='summon'){e.summonT-=dt;
         if(e.summonT<=0){e.summonT=6.5;spawnEnemy('slime');spawnEnemy('goblin');
           if(G.chapter>=1)spawnEnemy('imp');
@@ -1872,9 +2102,13 @@ function startGame(P){
         .sort((a,b)=>b.p.x-a.p.x)[0];
       if(blocker&&!e.fly){
         e.cd-=dt;
-        if(e.cd<=0){e.cd=1;e.atkAnim=.32;hurtUnit(blocker.u,e.dmg,e);}
+        if(e.cd<=0){e.cd=1;e.atkAnim=.32;hurtUnit(blocker.u,e.dmg*((G.battleT||0)>80?1.8:1),e);}
+        /* 疾行突袭绕后：被阻挡时仍缓慢挤过（铁盾卫士仇恨可完全拦住） */
+        if(e.etype==='rush'&&blocker.u.cls!=='warrior')e.x-=e.speed*.3*dt;
       } else {
-        let sp=e.speed*e.slowMul*(G.cores.includes('frost')?.82:1);
+        let sp=e.speed*e.slowMul*(G.cores.includes('frost')?.82:1)*((G.battleT||0)>80?1.6:1); /* 防僵局：80秒后敌人加速 */
+        /* 铁盾仇恨拉扯：同路有铁盾卫士时敌人推进-15% */
+        if(G.units.some(u=>u.cls==='warrior'&&u.row===e.row&&cellPos(u.col,u.row).x<e.x))sp*=.85;
         if(e.boss&&e.skill==='enrage'&&e.hp<e.maxHp*.35)sp*=1.75;
         /* 同路间距：不与前方敌人完全重叠 */
         if(!e.boss){
@@ -1887,18 +2121,21 @@ function startGame(P){
         if(e.x<40){
           e.dead=true;e.escaped=true;G.leaksThisWave++;
           let dmg=e.boss?8:e.trial?5:1;
+          if(factionTiers(G.units).steel>=1&&dmg>1)dmg=Math.max(1,Math.round(dmg*.9)); /* 钢铁2档水晶减伤10% */
           if(G.shield>0){const ab=Math.min(G.shield,dmg);G.shield-=ab;dmg-=ab;}
           G.baseHp-=dmg;shake=Math.max(shake,11);sfx('hurt');vibrate(90);
           G.crystalFlash=.5; /* 屏幕边缘红光 */
-          floater(44,e.y-32,'水晶 -'+dmg,'#ff6a6a',18,true);
+          G.msg='水晶正在遭受攻击！注意补强前排或控制';
+          floater(44,e.y-32,'水晶耐久 -'+dmg,'#ff6a6a',18,true);
           burst(36,e.y,'#7ad0ff',24,1.3);
           if(G.baseHp<=0){endRun(false);return;}
           /* 危急应急：生命<30%每局自动防御脉冲一次（击退+减速） */
           if(!G.emergencyUsed&&G.baseHp<G.baseMax*.3){
             G.emergencyUsed=true;
             ring(30,GY+100,150,'#ff8a8a');ring(190,GY+100,215,'#7ad0ff');
-            floater(W/2,GY+24,'水晶危急！自动防御脉冲！','#ff8a8a',18,true);
-            showToast('水晶危急：自动脉冲击退敌人');
+            floater(W/2,GY+24,'防线告急！水晶耐久低于 30%！防线脉冲已启动，抓紧最后一搏！','#ff8a8a',15,true);
+            G.msg='水晶耐久低于 30%！防线脉冲已启动，抓紧最后一搏！';
+            showToast('防线告急：自动脉冲击退敌人');
             sfx('pulse');vibrate([70,40,70]);shake=Math.max(shake,9);
             for(const en of G.enemies){
               if(en.dead)continue;
@@ -1945,6 +2182,7 @@ function startGame(P){
     G.fallen=[];
     audio.bgm('battle');
     sfx('coin');
+    gainAwakenAll(CONFIG.awaken_gain_wave); /* 过波共鸣+25 */
     if(G.mode!=='endless'&&G.wave>=10){endRun(true);return;}
     G.msg='第 '+G.wave+' 波守住了！金币+'+bonus+(interest?' 利息+'+interest:'')+
       (G.leaksThisWave===0?' 无漏怪+10':'');
@@ -1958,6 +2196,7 @@ function startGame(P){
     saveRun();
   }
   function openShop(){
+    G.shopT=0; /* 波间休整计时：越早开波奖励越高 */
     const pool=SHOP_ITEMS.slice();G.shop=[];
     while(G.shop.length<3&&pool.length)
       G.shop.push(pool.splice(Math.floor(Math.random()*pool.length),1)[0]);
@@ -1987,7 +2226,12 @@ function startGame(P){
     if(item.id!=='hammer')G.msg='已购买「'+item.name+'」';
     saveRun();
   }
+  function earlyWaveReward(){
+    return Math.max(0,12-Math.floor(G.shopT||0)); /* 提前开波金币奖励，随休整衰减 */
+  }
   function nextWave(){
+    const early=earlyWaveReward();
+    if(early>0){G.gold+=early;G.pulseCd=Math.max(0,G.pulseCd-5);}
     G.wave++;G.phase='spin';G.spinCount=0;
     G.spinsLeft=6+G.bonusSpins;G.bonusSpins=0;G.winLines=[];
     G.nudgesLeft=1+(G.nudgeBonus||0);G.blastMode=false;
@@ -1995,8 +2239,8 @@ function startGame(P){
     G.settledLineKeys=[];G.pityCell=-1;
     G.waveStartData=snapshotData();
     if(tutorialStep===3)tutorialStep=4; /* 下一步等核心教学 */
-    G.msg='第 '+G.wave+' 波将至'+(G.wave%10===5?'（试炼波）':G.wave%10===0?'（Boss波）':'')+
-      '，转动老虎机补充守卫！（进度已自动保存）';
+    G.msg='第 '+G.wave+' 波将至'+(G.wave%10===5?'（试炼波）':G.wave%10===6?'（精英小首领）':G.wave%10===0?'（Boss波）':'')+
+      '，转动老虎机补充守卫！'+(early>0?'提前开波奖励金币+'+early+'，脉冲冷却-5秒。':'')+'（进度已自动保存）';
     saveRun();
   }
   function endRun(win){
@@ -2020,7 +2264,7 @@ function startGame(P){
     }
     meta.stones+=stones;
     saveMeta();
-    /* 存档处理：通关选2名主力封印带入下一章（先按预选存档兜底，
+    /* 存档处理：通关选2名士兵共鸣唤醒带入下一章（先按预选存档兜底，
        选择界面确认后重写）；全通关/战败/撤退清除本局存档 */
     let carryPending=false;
     if(G.mode==='campaign'&&win&&G.chapter<2){
@@ -2112,11 +2356,25 @@ function startGame(P){
         if(target.star===2&&!target.branch)G.branchQueue.push(target);
         if(target.star===3){questEvent('star3',1);unlockAchievement('star3');}
       }
-      G.msg=CLASSES[food.cls].name+' 被吸收（'+res.rel.label+'），'+
-        CLASSES[target.cls].name+' 进度 '+target.xp+'%'+
-        (res.goldRefund?'，溢出返还金币+'+res.goldRefund:'')+
-        '，继承攻+'+res.inheritDmgGain+' 命+'+res.inheritHpGain+'。';
-      if(target.sealed)unsealStep(target,1); /* 吸收加速解封 */
+      if(res.ups>0){
+        G.msg='【'+CLASSES[target.cls].name+'】升至 '+target.star+' 星！解锁新强化效果';
+      } else if(target.star>=3){
+        G.msg='【'+CLASSES[target.cls].name+'】已达最高星级，吸收转化为 +'+
+          res.inheritDmgGain+' 攻击 / +'+res.goldRefund+' 金币';
+      } else {
+        G.msg=CLASSES[food.cls].name+' 被吸收（'+res.rel.label+'），'+
+          CLASSES[target.cls].name+' 进度 '+target.xp+'/100'+
+          (res.goldRefund?'，溢出返还金币+'+res.goldRefund:'')+
+          '，继承攻+'+res.inheritDmgGain+' 命+'+res.inheritHpGain+'。';
+      }
+      /* 吸收共鸣+20（同名/同流派额外+10），永动轮盘触发 */
+      gainAwakenAll(CONFIG.awaken_gain_absorb+
+        (res.rel.kind!=='other'?CONFIG.awaken_gain_absorb_bonus:0));
+      perpetualTrigger('absorb');
+      if(res.ups>0&&factionTiers(G.units).perpetual>=2){
+        G.gold+=20;G.hasteT=6; /* 永动4档吸收升星返金+全队攻速 */
+        floater(W/2,262,'永动轮盘：升星返金+20 全队攻速+20%','#6fd66f',13,true);
+      }
       mergeCheck(); /* 吸收后检查自动三连 */
       if(tutorialStep===1)tutorialStep=2;
       saveRun();
@@ -2128,8 +2386,11 @@ function startGame(P){
         lines:[
           CLASSES[food.cls].name+'（'+RARITY[food.rarity].name+'·'+food.star+'星）将被吞噬',
           '→ '+CLASSES[target.cls].name+'（'+RARITY[target.rarity].name+'·'+target.star+'星）',
-          prev.rel.label+'吸收：进度 '+prev.progressBefore+'% → '+
-            (prev.ups?'升至 '+prev.star+' 星！余 '+prev.progressAfter+'%':prev.progressAfter+'%'),
+          prev.rel.kind==='same'?'吸收同名守卫：+'+prev.gain+'% 升星进度，继承 15% 攻防属性':
+          prev.rel.kind==='school'?'吸收同系守卫：+'+prev.gain+'% 升星进度，继承 15% 攻防属性':
+          '吸收该守卫：+'+prev.gain+'% 升星进度，继承 15% 攻防属性',
+          '进度 '+prev.progressBefore+'/100 → '+
+            (prev.ups?'升至 '+prev.star+' 星！余 '+prev.progressAfter+'/100':prev.progressAfter+'/100'),
           '永久继承：攻+'+prev.inheritDmgGain+' 命+'+prev.inheritHpGain+'（上限基础75%）',
           ...(prev.goldRefund?['溢出进度折算金币 +'+prev.goldRefund]:[]),
           ...(prev.impGain.length?['刻印：'+prev.impGain.join('、')]:[]),
@@ -2309,13 +2570,13 @@ function startGame(P){
       panel(24,494,372,246,'rgba(20,22,40,.97)','#7a4fd0');
       const lines=[
         '1. 每波前转动老虎机：横/竖/斜三连召唤守卫，小丑百搭，九格同图出棱镜级！',
-        '2. 点选弱守卫再点强守卫（或拖拽）吸收升星，2星选分支、攒刻印与羁绊。',
+        '2. 点选弱守卫再点强守卫（或拖拽）吸收升星，2星选分支、攒刻印与流派羁绊（钢铁/轰炸/精准/永动，2/4档）。',
         '3. 微调/爆破每波一次救场；连败有保底；撤销可挽回误操作。',
         '4. 战斗中点「水晶脉冲」范围伤害+击退（20秒冷却）；看敌情预告布阵。',
         '5. 第5波试炼、第10波Boss；波间商店买道具，试炼后三选一核心。',
         '6. 进度自动保存：关掉页面也不丢，标题页点「继续游戏」接着打。',
-        '7. 通关选2名主力封印带入下一章，未带走折算补偿；核心金币保留。',
-        '8. 锁轴保留一格（费用+40%）；单槽重转每波2次；升星/聚能双保底。',
+        '7. 通关选2名士兵共鸣唤醒带入下一章，未带走折算补偿；核心金币保留。',
+        '8. 锁轴保留一格（费用+40%，锁轴连线无额外奖励）；单槽重转每波2次；升星/聚能双保底。',
       ];
       lines.forEach((l,i)=>wrap(l,40,516+i*32,340,12,'#e6eaff',15));
     } else if(titlePanel==='settings'){
@@ -2351,7 +2612,7 @@ function startGame(P){
         (meta.daily.done?'每日已完成 ✓':'每日最佳 '+meta.daily.best+'/10波'):'每日挑战待完成';
       text('无尽最佳 '+(meta.endlessBest||0)+' 波 · '+dailyTxt+
         ' · 成就 '+achN+'/'+ACHIEVEMENTS.length,W/2,662,12.5,'#aab4dd','center');
-      text('进度自动保存 · 通关选2名主力封印带入下一章',W/2,690,12,'#6f78a8','center');
+      text('进度自动保存 · 通关选2名士兵共鸣唤醒带入下一章',W/2,690,12,'#6f78a8','center');
     }
   }
   function drawChapters(){
@@ -2378,7 +2639,7 @@ function startGame(P){
       text('10波 · 试炼：'+ch.trialBoss.name,166,y+58,12,'#aab4dd');
       text('Boss：'+ch.boss.name,166,y+78,12,'#ffb0b0');
       if(runSave&&runSave.transition&&runSave.chapter===i)
-        text('★ 主力保留·'+runSave.units.length+'名封印',166,y+100,12.5,'#8aff9a','left',true);
+        text('★ 主力保留·'+runSave.units.length+'名共鸣唤醒',166,y+100,12.5,'#8aff9a','left',true);
       else if(cleared)text('★ 已通关',166,y+100,13,'#ffd76a','left',true);
       if(locked)text('[锁] 通关上一章解锁',166,y+100,13,'#8a8f99');
       if(!locked){
@@ -2396,7 +2657,7 @@ function startGame(P){
     button(140,556,140,46,'返回',()=>{screen='title';sfx('click');},{color:'#2e6f8e'});
     text('微调机：每波推一列凑线 · 爆破机：销毁重复符号补齐（通关第一章解锁）',
       W/2,626,11,'#8a94c4','center');
-    text('通关选2名主力封印带入下一章 · 核心金币保留 · 进度自动保存',
+    text('通关选2名士兵共鸣唤醒带入下一章 · 核心金币保留 · 进度自动保存',
       W/2,648,11,'#8a94c4','center');
   }
   function startChapter(chapter,machine){
@@ -2535,7 +2796,7 @@ function startGame(P){
   function drawCodex(){
     bg(null);
     text('图 鉴',W/2,52,28,'#ffd76a','center',true);
-    const tabs=['职业','敌人','核心/道具','羁绊/刻印','成就'];
+    const tabs=['守卫','敌人','核心/道具','流派/刻印','成就'];
     tabs.forEach((t,i)=>{
       button(14+i*80,76,74,38,t,()=>{codexTab=i;sfx('click');},
         {color:codexTab===i?'#c23b4e':'#2e6f8e',size:12});
@@ -2549,19 +2810,21 @@ function startGame(P){
         drawSprite(SPRITES[k],52,y+8,3.4,locked?'#555':c.color);
         text(c.name+(locked?'（通关第'+(c.unlockChapter+1)+'章解锁）':''),92,y-14,15,
           locked?'#8a8f99':c.color,'left',true);
-        text(c.desc+' · 生命'+c.hp+' 伤害'+c.dmg,92,y+6,11,'#aab4dd');
-        text('分支：'+c.branches.map(b=>b.name+'（'+FACTIONS[b.faction].name+'）').join(' / '),
+        text(roleOf(k).label+' · '+c.desc,92,y+6,11,'#aab4dd');
+        text('流派：'+c.tags.map(t=>FACTIONS[t].full).join('+')+
+          ' · 分支：'+c.branches.map(b=>b.name).join(' / '),
           92,y+24,11,'#cfd6ff');
       });
     } else if(codexTab===1){
       Object.keys(ENEMIES).forEach((k,i)=>{
         const e=ENEMIES[k],y=152+i*48;
         drawSprite(SPRITES[k]||SPRITES.monster,48,y,2.8,e.color);
-        text(e.name,84,y-8,14,'#fff','left',true);
+        text(e.name+' · '+ENEMY_TYPES[e.type].name,84,y-8,14,'#fff','left',true);
         text('生命'+e.hp+' 速度'+e.speed+' 伤害'+e.dmg+
-          (e.fly?' · 飞行':'')+(e.healer?' · 治疗同伴':'')+
-          (e.chapter!==undefined?' · 第'+(e.chapter+1)+'章':''),
-          84,y+12,11,'#aab4dd');
+          (e.armor?' 护甲'+Math.round(e.armor*100)+'%':'')+
+          (e.fly?' · 飞行':'')+(e.chapter!==undefined?' · 第'+(e.chapter+1)+'章':'')+
+          '｜应对：'+ENEMY_TYPES[e.type].counter,
+          84,y+12,10,'#aab4dd');
       });
     } else if(codexTab===2){
       text('核心遗物（试炼波后三选一）',32,150,14,'#ffd76a','left',true);
@@ -2585,11 +2848,11 @@ function startGame(P){
         text(done?done:'未达成',388,y,11,done?'#8aff9a':'#6f78a8','right');
       });
     } else {
-      text('阵营羁绊（不同分支计数，2/3档）',32,150,14,'#ffd76a','left',true);
+      text('流派羁绊（同标签守卫计数，2/4档）',32,150,14,'#ffd76a','left',true);
       Object.keys(FACTIONS).forEach((k,i)=>{
         const f=FACTIONS[k];
-        text(f.name,32,182+i*44,15,f.color,'left',true);
-        wrap(f.desc,92,182+i*44,296,12,'#cfd6ff',17);
+        text(f.full,32,182+i*44,14,f.color,'left',true);
+        wrap(f.desc,104,182+i*44,284,11.5,'#cfd6ff',16);
       });
       text('刻印（吸收转移/叠级，槽位=星级）',32,372,14,'#ffd76a','left',true);
       IMPRINT_KEYS.forEach((k,i)=>{
@@ -2626,14 +2889,24 @@ if(G.blastMode&&G.phase==='spin'){
 const cnt=G.grid.filter(s=>s===sym).length;
 if(cnt>=2){ctx.strokeStyle='#ff6a6a';ctx.lineWidth=3;rr(x-2,y-2,66,56,9);ctx.stroke();}
 }
-if(G.pityCell===i){ /* 升星保底金色共鸣框 */
+if(G.pityCell===i){ /* 升星保底暖金闪烁+角标 */
 ctx.strokeStyle='#ffd76a';ctx.lineWidth=3.5;
 ctx.globalAlpha=.65+.35*Math.sin(time*7);
 rr(x-2,y-2,66,56,9);ctx.stroke();ctx.globalAlpha=1;
-text('保底',x+52,y+9,10,'#8a6a1f','center',true);
+panel(x+2,y+2,58,15,'rgba(255,215,106,.95)','#8a6a1f');
+text('升星共鸣保底',x+31,y+10,9,'#4a3410','center',true);
 }
-if(G.lockedIdx===i){ /* 锁轴标记 */
+if(spinning){ /* 转动中状态：流动竖线 */
+ctx.strokeStyle='rgba(122,208,255,.55)';ctx.lineWidth=2;
+for(let k=0;k<3;k++){const lx=x+12+k*19+Math.sin(time*18+i+k)*3;
+ctx.beginPath();ctx.moveTo(lx,y+6);ctx.lineTo(lx,y+46);ctx.stroke();}
+}
+if(G.lockedIdx===i){ /* 锁轴：锁链高亮+锁图标 */
 ctx.strokeStyle='#7ad0ff';ctx.lineWidth=3;rr(x-2,y-2,66,56,9);ctx.stroke();
+ctx.strokeStyle='rgba(122,208,255,.85)';ctx.lineWidth=2.5;
+ctx.beginPath();ctx.moveTo(x+4,y+48);ctx.lineTo(x+58,y+6);ctx.stroke();
+for(let k=0;k<4;k++){ctx.beginPath();
+ctx.arc(x+13+k*13,y+41-k*10,4.5,0,7);ctx.stroke();}
 ctx.fillStyle='#1f4a6e';ctx.beginPath();ctx.arc(x+54,y+10,10,0,7);ctx.fill();
 text('锁',x+54,y+11,11,'#bfe9ff','center',true);
 }
@@ -2659,30 +2932,35 @@ G.phase==='shop'?'波间商店':'选择核心',rx+76,84,12,
 G.slotMode?'#ffd76a':'#9fb4ff','center');
 if(G.phase==='spin'){
 text('转动 '+G.spinsLeft+' 次 · '+(G.machine==='blast'?'爆破':'微调')+' '+G.nudgesLeft+
-' 次'+(G.pityKey&&G.pityMisses>0?' · 保底'+G.pityMisses+'/4':''),
-rx+76,100,11.5,'#cfd6ff','center');
-button(rx,108,152,42,'转动 '+(spinCost()===0?'免费':spinCost()+'金')+
-(G.lockedIdx>=0?'（锁+40%）':''),
-doSpin,{color:'#c23b4e',size:16,disabled:G.spinsLeft<=0||G.spinAnim>0});
+' 次'+(G.pityKey&&G.pityMisses>0?' · 保底'+G.pityMisses+'/4':'')+
+(G.pityDeferred?' · 高阶优先，保底顺延':''),
+rx+76,99,10.5,G.pityDeferred?'#ffd76a':'#cfd6ff','center');
+const scp=spinCostParts();
+button(rx,106,152,40,G.freeSpins>0?'转动轮盘（免费）':
+G.lockedIdx>=0?'转动轮盘 '+scp.total+'金（含锁轴+'+scp.extra+'）':
+'转动轮盘（消耗 '+scp.total+' 金币）',
+doSpin,{color:'#c23b4e',size:G.lockedIdx>=0?12:13.5,disabled:G.spinsLeft<=0||G.spinAnim>0});
+if(G.lockedIdx>=0)text('锁定加成 +40% 金币',rx+76,152,10.5,'#7ad0ff','center',true);
 if(G.machine==='nudge'){
 for(let c=0;c<3;c++)
-button(rx+c*52,154,48,30,'微调'+(c+1),()=>doNudge(c),
+button(rx+c*52,158,48,28,'微调'+(c+1),()=>doNudge(c),
 {color:'#2e6f8e',size:12,disabled:G.nudgesLeft<=0||G.spinAnim>0});
 } else {
-button(rx,154,152,30,G.blastMode?'点盘面符号爆破…':'爆破模式',
+button(rx,158,152,28,G.blastMode?'点盘面符号爆破…':'爆破模式',
 ()=>{G.blastMode=!G.blastMode;G.slotMode=null;sfx('click');
 if(G.blastMode)showToast('点击出现2次以上的符号将其爆破');},
 {color:G.blastMode?'#c23b4e':'#2e6f8e',size:13,disabled:G.nudgesLeft<=0||G.spinAnim>0});
 }
-button(rx,188,74,30,G.lockedIdx>=0?'已锁·取消':G.slotMode==='lock'?'点格锁定…':'锁轴',
+button(rx,190,74,30,G.lockedIdx>=0?'已锁·取消':G.slotMode==='lock'?'点格锁定…':'锁轴',
 ()=>{if(G.lockedIdx>=0)setLock(G.lockedIdx);
 else{G.slotMode=G.slotMode==='lock'?null:'lock';G.blastMode=false;sfx('click');
-if(G.slotMode)showToast('点击盘面一格锁定，下次转动保留（费用+40%）');}},
+if(G.slotMode)showToast('点击一格锁定，锁定加成 +40% 金币（最多锁定 1 个槽位）');}},
 {color:G.lockedIdx>=0||G.slotMode==='lock'?'#1f7a9e':'#2e6f8e',size:12,
 disabled:G.spinAnim>0});
-button(rx+78,188,74,30,'重转×'+G.rerollsLeft+(G.rerollsLeft>0?' '+rerollCost()+'金':''),
+button(rx+78,190,74,30,G.rerollsLeft>0?'重转 '+rerollCost()+'G ×'+G.rerollsLeft:'重转已用尽',
 ()=>{G.slotMode=G.slotMode==='reroll'?null:'reroll';G.blastMode=false;sfx('click');
-if(G.slotMode)showToast('点击一格单独重转（'+rerollCost()+'金币，剩'+G.rerollsLeft+'次）');},
+if(G.slotMode){showToast('重转该槽位（消耗 '+rerollCost()+' 金币，剩余 '+G.rerollsLeft+' 次）');
+G.msg='重转该槽位（消耗 '+rerollCost()+' 金币，剩余 '+G.rerollsLeft+' 次）';}},
 {color:G.slotMode==='reroll'?'#8a6a1f':'#2e6f8e',size:12,
 disabled:G.rerollsLeft<=0||G.spinAnim>0||G.spinCount<=0});
 button(rx,222,74,26,'撤销 '+G.undoLeft,doUndo,
@@ -2728,8 +3006,10 @@ W/2,470,12,'#8a94c4','center');
 text('升星保底：差1个三连连续4转未出，第5转必出该职业',
 W/2,492,11.5,'#ffd76a','center');
 text('品质倾斜：连续3转未出主力职业，下转主力权重翻倍',
-W/2,512,11.5,'#ffd76a','center');
-button(150,528,120,44,'关闭',()=>{G.showOdds=false;sfx('click');},{color:'#2e6f8e'});
+W/2,508,11.5,'#ffd76a','center');
+text('锁轴连线只召唤基础守卫，不参与三连暴击/多线/大奖奖励',
+W/2,524,11,'#7ad0ff','center');
+button(150,534,120,42,'关闭',()=>{G.showOdds=false;sfx('click');},{color:'#2e6f8e'});
 }
 function drawShop(){
 panel(12,50,224,196,'#20304a','#4da3ff');
@@ -2750,11 +3030,15 @@ button(rx,82,152,42,'刷新商品 10精',()=>{
 if(G.essence>=10){G.essence-=10;openShop();sfx('click');saveRun();}
 else{sfx('error');vibrate(40);showToast('精华不足');}
 },{color:'#2e6f8e',size:13});
-button(rx,132,152,50,'下一波 ▶',()=>{sfx('click');nextWave();},
-{color:'#2e7d4f',size:18});
-button(rx,190,74,34,'撤销 '+G.undoLeft,doUndo,
+const early=earlyWaveReward();
+button(rx,132,152,50,early>0?'提前开波 +'+early+'金 ▶':'下一波 ▶',
+()=>{sfx('click');nextWave();},
+{color:'#2e7d4f',size:early>0?15:18});
+text(early>0?'提前开启下一波奖励金币（随休整衰减）':'波间休整中，布阵后手动开波',
+rx+76,192,10,'#8a94c4','center');
+button(rx,202,74,32,'撤销 '+G.undoLeft,doUndo,
 {color:'#5a4a8e',size:12,disabled:true});
-button(rx+78,190,74,34,'概率表',()=>{G.showOdds=!G.showOdds;sfx('click');},
+button(rx+78,202,74,32,'概率表',()=>{G.showOdds=!G.showOdds;sfx('click');},
 {color:'#5a4a8e',size:12});
 }
 function drawBattlefield(){
@@ -2797,9 +3081,15 @@ if(G.shield>0)text('盾'+G.shield,26,GY+163,11,'#9adfff','center');
 for(let r=0;r<ROWS;r++)for(let c=0;c<COLS;c++){
 const p=cellPos(c,r);
 const hover=drag&&drag.moved&&drag.cell&&drag.cell.col===c&&drag.cell.row===r;
-ctx.fillStyle=hover?'rgba(255,215,106,.18)':'rgba(255,255,255,.035)';
+const occupant=unitAt(c,r);
+const dragState=drag&&drag.moved?(occupant&&occupant!==drag.u?'absorb':'free'):null;
+ctx.fillStyle=hover?(dragState==='absorb'?'rgba(255,138,92,.28)':'rgba(111,214,111,.24)'):
+dragState==='absorb'?'rgba(255,215,106,.10)':
+dragState==='free'?'rgba(111,214,111,.07)':'rgba(255,255,255,.035)';
 rr(p.x-26,p.y-46,52,92,8);ctx.fill();
-ctx.strokeStyle=hover?'#ffd76a':G.selected?'rgba(255,215,106,.5)':'rgba(255,255,255,.14)';
+ctx.strokeStyle=hover?(dragState==='absorb'?'#ff8a5c':'#6fd66f'):
+dragState?'rgba(255,215,106,.55)':
+G.selected?'rgba(255,215,106,.5)':'rgba(255,255,255,.14)';
 ctx.lineWidth=hover?3:1.5;rr(p.x-26,p.y-46,52,92,8);ctx.stroke();
 }
 const focusU=(drag&&drag.moved)?drag.u:G.selected;
@@ -2820,9 +3110,6 @@ ctx.lineTo(px,py);ctx.stroke();}
 prev=inside?[px,py]:null;
 }
 }
-panel(112,256,196,24,'rgba(14,16,34,.92)','#ffd76a');
-text(CLASSES[focusU.cls].name+' · '+roleOf(focusU.cls).label+
-' · 射程'+Math.round(focusU.range),W/2,269,12.5,'#ffd76a','center',true);
 }
 const ftNow=factionTiers(G.units);
 for(const u of G.units){
@@ -2831,7 +3118,8 @@ const bob=Math.sin(time*4+u.uid)*1.6;
 const lunge=u.atkAnim>0?Math.sin(u.atkAnim/.32*Math.PI)*8:0;
 const wind=u.windup>0?-3:0;
 const br=u.branch?CLASSES[u.cls].branches.find(b=>b.id===u.branch):null;
-const fac=br?br.faction:null;
+const uTags=unitTags(u);
+const fac=uTags.find(t=>ftNow[t]>0)||null;
 if(G.selected===u){
 ctx.strokeStyle='#ffd76a';ctx.lineWidth=3;
 rr(p.x-28,p.y-48,56,96,9);ctx.stroke();
@@ -2847,7 +3135,7 @@ ctx.fillStyle='rgba(0,0,0,.32)';
 ctx.beginPath();ctx.ellipse(p.x,p.y+30,18*u.scale,6,0,0,7);ctx.fill();
 /* 2星披风 / 3星披风+光环 */
 if(u.star>=2){
-ctx.fillStyle=u.star>=3?'#8a3fd0':(fac?FACTIONS[fac].color:'#5a4a8e');
+ctx.fillStyle=u.star>=3?'#8a3fd0':(fac?FACTIONS[fac].color:FACTIONS[uTags[0]].color);
 ctx.beginPath();ctx.moveTo(p.x-15,p.y-16+bob);ctx.lineTo(p.x-24,p.y+28);
 ctx.lineTo(p.x-6,p.y+24);ctx.closePath();ctx.fill();
 ctx.beginPath();ctx.moveTo(p.x+15,p.y-16+bob);ctx.lineTo(p.x+24,p.y+28);
@@ -2857,9 +3145,15 @@ if(u.star>=3){
 ctx.strokeStyle='rgba(255,215,106,.8)';ctx.lineWidth=2.5;
 ctx.beginPath();ctx.ellipse(p.x,p.y-34+bob,13,4.5,0,0,7);ctx.stroke();
 }
+if(isAwakening(u)&&awakenStage(u)===0)ctx.globalAlpha=.62; /* 初醒之影半透明 */
 drawSprite(u.atkAnim>0?SPRITES[u.cls+'Atk']:SPRITES[u.cls],
-p.x+lunge+wind,p.y+bob,3.9*u.scale*(u.star>=3?1.1:u.star===2?1.04:1),
+p.x+lunge+wind,p.y+bob,3.9*u.scale*(effStar(u)>=3?1.1:effStar(u)===2?1.04:1),
 CLASSES[u.cls].color,u.hurt>0);
+ctx.globalAlpha=1;
+if(isAwakening(u)){ /* 共鸣封印光效 */
+ctx.strokeStyle='rgba(122,208,255,'+(.5+.35*Math.sin(time*4+u.uid))+')';
+ctx.lineWidth=2.5;ctx.beginPath();ctx.arc(p.x,p.y,33*u.scale,0,7);ctx.stroke();
+}
 if(u.shield>0){
 ctx.strokeStyle='rgba(122,208,255,.8)';ctx.lineWidth=2;
 ctx.beginPath();ctx.arc(p.x,p.y,31*u.scale,0,7);ctx.stroke();
@@ -2870,19 +3164,19 @@ ctx.strokeStyle='rgba(255,215,106,.85)';ctx.lineWidth=2;
 ctx.beginPath();ctx.ellipse(p.x,p.y+30,27,9,0,0,7);ctx.stroke();
 text('光环',p.x-24,p.y-38,10,'#ffd76a','center',true);
 }
-if(u.sealed){
-ctx.fillStyle='rgba(31,74,110,.92)';
-ctx.beginPath();ctx.arc(p.x-22,p.y-38,11,0,7);ctx.fill();
-text('封',p.x-22,p.y-37,11,'#bfe9ff','center',true);
+uTags.forEach((t,ti)=>{ /* 流派标签徽章 */
+ctx.fillStyle=FACTIONS[t].color;
+ctx.beginPath();ctx.arc(p.x+15+ti*17,p.y-38,8,0,7);ctx.fill();
+text(FACTIONS[t].name[0],p.x+15+ti*17,p.y-37,9,'#20222e','center',true);
+});
+text(CLASSES[u.cls].name,p.x,p.y+(u.awaken!==null&&u.awaken!==undefined?42:44),11,RARITY[u.rarity].color,'center',true);
+text('★'.repeat(effStar(u))+(isAwakening(u)?'/'+u.star:''),p.x-14,p.y-45,11,
+isAwakening(u)?'#7ad0ff':'#ffd76a','center');
+if(u.awaken!==null&&u.awaken!==undefined){ /* 唤醒进度条0~100+阶梯标签 */
+ctx.fillStyle='#1f4a6e';ctx.fillRect(p.x-24,p.y+36,48,5);
+ctx.fillStyle='#7ad0ff';ctx.fillRect(p.x-24,p.y+36,48*clamp(u.awaken/100,0,1),5);
+text(AWAKEN_LABELS[awakenStage(u)]+' '+Math.round(u.awaken),p.x,p.y+57,8.5,'#7ad0ff','center',true);
 }
-if(fac){
-ctx.fillStyle=FACTIONS[fac].color;
-ctx.beginPath();ctx.arc(p.x+22,p.y-38,9,0,7);ctx.fill();
-text(FACTIONS[fac].name[0],p.x+22,p.y-37,10,'#20222e','center',true);
-}
-text(CLASSES[u.cls].name,p.x,p.y+44,11,RARITY[u.rarity].color,'center',true);
-text('★'.repeat(effStar(u))+(u.sealed?'/'+u.star:''),p.x,p.y-45,11,
-u.sealed?'#7ad0ff':'#ffd76a','center');
 ctx.fillStyle='#3a3f4a';ctx.fillRect(p.x-20,p.y+27,40,5);
 ctx.fillStyle=u.hp/u.maxHp>.35?'#58d368':'#ff6a6a';
 ctx.fillRect(p.x-20,p.y+27,40*clamp(u.hp/u.maxHp,0,1),5);
@@ -2919,6 +3213,9 @@ const wy=274;
 panel(110,wy-14,200,28,'rgba(80,16,24,.94)','#ff6a6a');
 text(e.warnText,W/2,wy,12.5,'#ffe0e0','center',true);
 }
+if(e.etype&&e.etype!=='infantry')text(ENEMY_TYPES[e.etype].name.slice(0,2),
+clamp(drawX,24,W-24),e.y-40,9.5,'#ffb0b0','center',true);
+if(e.vulnT>0)text('易伤',drawX-20,e.y-28,10,'#7ad0ff','center',true);
 if(e.slowT>0)text('冻',drawX+19,e.y-28,12,'#bfe9ff','center',true);
 if(e.poisonT>0)text('毒',drawX-19,e.y-28,12,'#8aff9a','center',true);
 if(G.cores.includes('frost'))text('霜',drawX,e.y-40,11,'#9adfff','center');
@@ -2932,7 +3229,34 @@ ctx.globalAlpha=1;
 ctx.fillStyle=pr.color;ctx.beginPath();ctx.arc(pr.x,pr.y,4.5,0,7);ctx.fill();
 ctx.fillStyle='rgba(255,255,255,.85)';ctx.beginPath();ctx.arc(pr.x,pr.y,2,0,7);ctx.fill();
 }
+if(focusU&&G.units.includes(focusU)&&!(drag&&drag.moved)){
+panel(62,254,296,22,'rgba(14,16,34,.94)','#ffd76a');
+text(CLASSES[focusU.cls].name+' · '+roleOf(focusU.cls).target+' · 射程'+Math.round(focusU.range),
+W/2,266,10.5,'#ffd76a','center',true);
+}
 if(drag&&drag.moved){
+/* 可吸收目标高亮 + 头顶预览 */
+for(const t of G.units){
+if(t===drag.u)continue;
+const tp=cellPos(t.col,t.row);
+ctx.strokeStyle='rgba(255,215,106,.9)';ctx.lineWidth=2.5;
+rr(tp.x-27,tp.y-47,54,94,9);ctx.stroke();
+}
+if(drag.cell){
+const t=unitAt(drag.cell.col,drag.cell.row);
+if(t&&t!==drag.u){
+const prev=absorbPreview(t,drag.u,G.cores.includes('devour')?2:1);
+const tp=cellPos(t.col,t.row);
+panel(clamp(tp.x-96,10,214),tp.y-86,196,34,'rgba(14,16,34,.96)','#ffd76a');
+text('+'+prev.gain+'%进度 | +'+prev.inheritDmgGain+'攻击 | +'+prev.inheritHpGain+'生命',
+clamp(tp.x-96,10,214)+98,tp.y-76,11.5,'#ffd76a','center',true);
+text(prev.rel.kind==='same'?'吸收同名守卫':prev.rel.kind==='school'?'吸收同系守卫':'吸收该守卫',
+clamp(tp.x-96,10,214)+98,tp.y-60,10.5,'#cfd6ff','center');
+}
+}
+panel(52,254,316,22,'rgba(14,16,34,.94)','#ffd76a');
+text('拖至格子部署 · 拖至守卫吸收 · 互换模式可互换',
+W/2,266,11,'#ffd76a','center',true);
 ctx.globalAlpha=.75;
 drawSprite(SPRITES[drag.u.cls],drag.x,drag.y-18,3.9*drag.u.scale,
 CLASSES[drag.u.cls].color);
@@ -2985,9 +3309,11 @@ wrap(G.msg,20,612,380,13,'#ffe9a8',16);
 const u=G.selected;
 if(u&&G.units.includes(u)){
 const br=u.branch?CLASSES[u.cls].branches.find(b=>b.id===u.branch):null;
-text(CLASSES[u.cls].name+' · '+RARITY[u.rarity].name+' · '+u.star+'星'+
-(br?' · '+br.name+'（'+FACTIONS[br.faction].name+'羁绊）':''),
-20,642,15,RARITY[u.rarity].color,'left',true);
+const ftSel=factionTiers(G.units);
+text(CLASSES[u.cls].name+' · '+RARITY[u.rarity].name+' · '+
+'★'.repeat(u.star)+(br?' · '+br.name:'')+' · '+
+unitTags(u).map(t=>FACTIONS[t].name+(ftSel[t]>0?ftSel[t]+'档':'')+'('+ftSel[t+'Count']+')').join(' '),
+20,642,12.5,RARITY[u.rarity].color,'left',true);
 text('生命 '+fmt(u.hp)+'/'+u.maxHp+(u.shield?' 护盾'+u.shield:'')+
 ' 伤害 '+fmt(u.dmg)+' 攻速 '+u.rate.toFixed(2)+' 暴击 '+Math.round(u.crit*100)+
 '% 本波输出 '+Math.round(u.dmgDealtWave||0),
@@ -2996,29 +3322,45 @@ const imps=Object.keys(u.imprints||{});
 text('词条：'+(u.affixes.length?u.affixes.map(a=>AFFIXES.find(x=>x.id===a).name).join('、'):'无')+
 ' 刻印：'+(imps.length?imps.map(k=>IMPRINTS[k].name.replace('刻印','')+'Lv'+u.imprints[k]).join('、'):'无'),
 20,686,12,'#aab4dd');
-text(roleOf(u.cls).label+' · '+roleOf(u.cls).target,20,706,11,'#bfe0ff');
-text((u.star<3?'吸收进度 '+Math.round(u.xp||0)+'%':'满星')+
+text(roleOf(u.cls).target,20,706,11,'#bfe0ff');
+text((u.star<3?'吸收进度 '+Math.round(u.xp||0)+'/100':'已满星（吸收转属性/金币）')+
 ' 继承攻+'+Math.round(u.inheritDmg||0)+' 命+'+Math.round(u.inheritHp||0)+
-(u.sealed?' 封印解封 '+(u.sealLayers||0)+'/'+sealNeedFor(u.star):'')+
-(G.phase==='battle'?' [锁]战斗锁定':' 点同伴吸收·点空格换位'),
-20,728,11.5,'#8a94c4');
-button(316,694,88,44,'取消选择',()=>{G.selected=null;sfx('click');},
-{color:'#2e6f8e',size:13});
+(u.awaken!==null&&u.awaken!==undefined?
+' 唤醒 '+Math.round(u.awaken)+'/100 '+AWAKEN_LABELS[awakenStage(u)]:'')+
+(G.phase==='battle'?' [锁]战斗锁定':''),
+20,724,11,'#8a94c4');
+button(232,694,80,44,G.swapMode?'互换中…':'互换位置',()=>{
+G.swapMode=!G.swapMode;sfx('click');
+showToast(G.swapMode?'点另一名守卫互换位置':'已退出互换模式');
+},{color:G.swapMode?'#8a6a1f':'#2e6f8e',size:12,disabled:G.phase==='battle'});
+button(318,694,86,44,'回收守卫',()=>{
+if(G.phase==='battle'){sfx('error');showToast('战斗中布阵锁定，无法回收');return;}
+const c=compensationFor(u);
+confirmBox={title:'回收守卫？',lines:[
+CLASSES[u.cls].name+' 将离队回收','返还金币+'+c.gold+' 精华+'+c.essence,
+'吸收养成与刻印一并消失','可用撤销挽回（剩'+G.undoLeft+'次）'],
+yesLabel:'确认回收',cancelText:'已取消回收',
+onYes:()=>{snapshot('回收');G.gold+=c.gold;G.essence+=c.essence;
+G.units=G.units.filter(x=>x!==u);G.selected=null;G.swapMode=false;
+G.msg=CLASSES[u.cls].name+' 已回收：金币+'+c.gold+' 精华+'+c.essence;saveRun();}};
+sfx('click');
+},{color:'#8e2e3e',size:12,disabled:G.phase==='battle'});
 } else {
 const ft=factionTiers(G.units);
 let bx=20;
 text('守卫 '+G.units.length+'/12',bx,642,12.5,'#cfd6ff','left',true);bx+=78;
 for(const f of Object.keys(FACTIONS)){
 if(ft[f]<=0)continue;
-const label=FACTIONS[f].name+['','Ⅰ','Ⅱ'][ft[f]];
+const label=FACTIONS[f].name+['','2档','4档'][ft[f]]+'('+ft[f+'Count']+')';
 ctx.fillStyle=FACTIONS[f].color;
 ctx.beginPath();ctx.arc(bx+8,642,8,0,7);ctx.fill();
 text(FACTIONS[f].name[0],bx+8,643,10,'#20222e','center',true);
-text(label,bx+20,642,12,FACTIONS[f].color);bx+=74;
+text(label,bx+20,642,11,FACTIONS[f].color);bx+=82;
 }
-text('核心：'+(G.cores.length?G.cores.map(id=>{
+if(bx<330)text('核心：'+(G.cores.length?G.cores.map(id=>{
 const c=CORES.find(x=>x.id===id);return c.icon+c.name;}).join(' '):'暂无'),
-bx,642,12,'#cfd6ff');
+bx,642,11,'#cfd6ff');
+else text('核心×'+G.cores.length,404,666,11,'#cfd6ff','right');
 G.quests.forEach((q,i)=>{
 const prog=Math.min(q.goal,G.questProgress[q.id]||0);
 text((q.done?'✓ ':'○ ')+q.name+' '+prog+'/'+q.goal,20+i*132,666,11.5,
@@ -3048,8 +3390,10 @@ if(shake>0)ctx.translate(rnd(-shake,shake),rnd(-shake,shake));
 panel(8,6,404,38,'rgba(24,27,48,.95)','#3d4470');
 text('金币 '+G.gold,18,26,14,'#ffd76a','left',true);
 text('◆精华 '+G.essence,112,26,14,'#7ad0ff','left',true);
-text('水晶 '+Math.max(0,G.baseHp)+'/'+G.baseMax+(G.shield?' 盾'+G.shield:''),
-222,26,14,G.baseHp<=5?'#ff6a6a':'#bfe9ff','left',true);
+const crystalLow=G.baseHp<G.baseMax*.3;
+text('水晶耐久 '+Math.max(0,G.baseHp)+' / '+G.baseMax+(G.shield?' 盾'+G.shield:'')+
+(crystalLow?' 防线告急':''),208,26,13,
+crystalLow?(Math.sin(time*6)>0?'#ff6a6a':'#ffb0b0'):'#bfe9ff','left',true);
 button(356,11,48,28,'| |',()=>{G.paused=!G.paused;sfx('click');},
 {color:'#2e6f8e',size:14});
 if(G.phase==='shop')drawShop();else drawSlot();
@@ -3169,10 +3513,12 @@ function drawCarry(){
 if(!carryState){screen='over';return;}
 bg(carryState.next);
 text('★ 章节通关！',W/2,52,30,'#ffd76a','center',true);
-text('选择带入'+CHAPTERS[carryState.next].short+'的主力（最多2名）',
-W/2,86,15,'#fff','center',true);
-text('带入者封印上场（1星战力），转动/吸收逐步解封 · 核心与金币保留',
-W/2,108,11.5,'#bfe0ff','center');
+text('可选择最多 2 名士兵带入下一章（'+CHAPTERS[carryState.next].short+'）',
+W/2,84,15,'#fff','center',true);
+text('本章已通关！挑选最多 2 名士兵带入下一章（将按唤醒进度逐步恢复战力）',
+W/2,104,11,'#bfe0ff','center');
+text('保留身份/流派/最高星级，历史吸收加成50%折算，进度清零',
+W/2,120,10.5,'#8a94c4','center');
 const all=carryState.all.slice().sort((a,b)=>
 b.star-a.star||b.rarity-a.rarity);
 let compGold=0,compEssence=0;
@@ -3180,24 +3526,27 @@ for(const u of carryState.all)if(!carryState.selected.has(u.uid)){
 const c=compensationFor(u);compGold+=c.gold;compEssence+=c.essence;
 }
 all.forEach((u,i)=>{
-const x=14+(i%3)*134,y=124+Math.floor(i/3)*106;
+const x=14+(i%3)*134,y=134+Math.floor(i/3)*106;
 const sel=carryState.selected.has(u.uid);
 panel(x,y,126,98,sel?'rgba(60,48,14,.97)':'rgba(24,27,48,.96)',
 sel?'#ffd76a':'#3d4470');
 drawSprite(SPRITES[u.cls],x+30,y+34,3.2,CLASSES[u.cls].color);
-text(CLASSES[u.cls].name+' '+'★'.repeat(u.star),x+58,y+22,13,
+text(CLASSES[u.cls].name,x+56,y+20,12,
 RARITY[u.rarity].color,'left',true);
+text('★'.repeat(u.star),x+56,y+36,10,'#ffd76a','left');
 const br=u.branch?CLASSES[u.cls].branches.find(b=>b.id===u.branch):null;
-text(RARITY[u.rarity].name+(br?' · '+br.name:''),x+58,y+42,11,'#cfd6ff');
-text('继承攻+'+Math.round(u.inheritDmg||0)+' 命+'+Math.round(u.inheritHp||0),
-x+12,y+66,10.5,'#aab4dd');
-if(sel)text('✓ 带入·封印',x+63,y+86,12,'#ffd76a','center',true);
+text(RARITY[u.rarity].name,x+92,y+36,10,'#cfd6ff');
+if(br)text(br.name,x+56,y+50,9.5,'#aab4dd');
+text('折算继承攻+'+Math.round((u.inheritDmg||0)*.5)+' 命+'+Math.round((u.inheritHp||0)*.5),
+x+12,y+62,10,'#aab4dd');
+text(unitTags(u).map(t=>FACTIONS[t].full).join('+'),x+12,y+76,9.5,'#8a94c4');
+if(sel)text('已选继承（'+carryState.selected.size+'/2）',x+63,y+90,11,'#ffd76a','center',true);
 else{const c=compensationFor(u);
 text('补偿 金+'+c.gold+' 精+'+c.essence,x+63,y+86,11,'#8a94c4','center');}
 buttons.push({x,y,w:126,h:98,cb:()=>toggleCarry(u.uid)});
 });
-const gridBottom=124+Math.ceil(all.length/3)*106;
-text('已选 '+carryState.selected.size+'/2 · 未带走补偿金币+'+compGold+
+const gridBottom=134+Math.ceil(all.length/3)*106;
+text('已选继承（'+carryState.selected.size+'/2）· 未带走补偿金币+'+compGold+
 ' 精华+'+compEssence,W/2,gridBottom+14,12.5,'#8aff9a','center',true);
 text('远征补给金币+60 精华+25 · 核心与金币保留',
 W/2,gridBottom+34,11.5,'#aab4dd','center');
@@ -3219,7 +3568,7 @@ G.mode==='daily'?(win?'今日挑战已完成，额外命运石已发放':
 '你在'+CHAPTERS[G.chapter].short+'第 '+G.wave+' 波倒下'),
 W/2,172,15,'#cfd6ff','center');
 if(G.mode==='campaign'&&win&&G.result.firstClear){
-const unlocks=['刺客与爆破机已解锁','牧师已解锁','困难与无尽已开启'];
+const unlocks=['霜语斥候与爆破机已解锁','圣辉祭司已解锁','困难与无尽已开启'];
 text(unlocks[G.chapter],W/2,200,15,'#8aff9a','center',true);
 }
 panel(70,220,280,212,'rgba(24,27,48,.96)','#7a4fd0');
@@ -3235,7 +3584,7 @@ text(''+r[1],320,248+i*27,14,'#fff','right',true);
 let by=452;
 if(G.mode==='campaign'&&win&&G.chapter<2){
 text('★ 主力保留：'+(runSave?runSave.units.length:0)+
-'名守卫封印带入下一章，核心与金币保留（已存档）',W/2,by-12,13,'#8aff9a','center',true);
+'名士兵共鸣唤醒带入下一章，核心与金币保留（已存档）',W/2,by-12,13,'#8aff9a','center',true);
 by+=8;
 button(105,by,210,52,'主力进入下一章 ▶',()=>{
 sfx('ding');startChapter(G.chapter+1,G.machine);},
@@ -3315,12 +3664,22 @@ burst(rnd(40,W-40),rnd(60,220),pick(['#ffd76a','#ff5fd2','#4da3ff']),2,1.2);
     }
     const u=unitAt(cell.col,cell.row);
     if(G.selected&&G.units.includes(G.selected)){
-      if(u===G.selected){G.selected=null;sfx('click');return;}
+      if(u===G.selected){G.selected=null;G.swapMode=false;sfx('click');return;}
+      if(u&&G.swapMode){
+        if(G.phase==='battle'){sfx('error');vibrate(50);showToast('战斗中布阵锁定，无法互换');return;}
+        const c0=G.selected.col,r0=G.selected.row;
+        G.selected.col=u.col;G.selected.row=u.row;u.col=c0;u.row=r0;
+        G.swapMode=false;sfx('ding');showToast('已互换位置');saveRun();return;
+      }
       if(u){requestAbsorb(G.selected,u);return;}
       if(G.phase==='battle'){sfx('error');vibrate(50);showToast('战斗中布阵锁定');return;}
       G.selected.col=cell.col;G.selected.row=cell.row;sfx('click');saveRun();return;
     }
-    if(u){G.selected=u;sfx('click');}
+    if(u){G.selected=u;sfx('click');
+      if(u.awaken!==null&&u.awaken!==undefined)
+        G.msg=CLASSES[u.cls].name+' 唤醒进度 '+Math.round(u.awaken)+'/100（'+
+          AWAKEN_LABELS[awakenStage(u)]+'）：转动轮盘、吸收守卫、通过波次均可提升唤醒度。';
+    }
   }
   function onDown(x,y){
     audio.unlock();
@@ -3347,7 +3706,13 @@ burst(rnd(40,W-40),rnd(60,220),pick(['#ffd76a','#ff5fd2','#4da3ff']),2,1.2);
           sfx('error');vibrate(50);showToast('战斗中布阵锁定，已弹回');
         } else {
           const target=unitAt(cell.col,cell.row);
-          if(target&&target!==drag.u)requestAbsorb(drag.u,target);
+          if(target&&target!==drag.u&&G.swapMode&&G.selected===drag.u){
+            const c0=drag.u.col,r0=drag.u.row;
+            drag.u.col=target.col;drag.u.row=target.row;
+            target.col=c0;target.row=r0;G.swapMode=false;
+            sfx('ding');showToast('已互换位置');saveRun();
+          }
+          else if(target&&target!==drag.u)requestAbsorb(drag.u,target);
           else if(!target){
             drag.u.col=cell.col;drag.u.row=cell.row;
             G.selected=drag.u;sfx('click');saveRun();
@@ -3387,6 +3752,7 @@ burst(rnd(40,W-40),rnd(60,220),pick(['#ffd76a','#ff5fd2','#4da3ff']),2,1.2);
       }
     }
     if(screen==='game'&&G&&!G.paused&&!confirmBox){
+      if(G.phase==='shop')G.shopT=(G.shopT||0)+dt;
       saveTimer+=dt;
       if(saveTimer>3){saveTimer=0;saveRun();}
       if(G.spinAnim>0){
@@ -3477,7 +3843,8 @@ if(typeof module!=='undefined'&&module.exports){
       ACHIEVEMENTS,PULSE_CD,mergeMeta,defaultMeta,dailySeed,mulberry32,
       todayStr,assignRows,nextWavePreview,ENEMIES,SPRITES,
       absorbRelation,findPityTarget,mergeKey,compensationFor,effStar,
-      sealNeedFor,roleOf,targetsInRange}};
+      sealNeedFor,roleOf,targetsInRange,unitTags,awakenStage,AWAKEN_LABELS,
+      ENEMY_TYPES,CONFIG,isAwakening}};
 }
 
 </script>
