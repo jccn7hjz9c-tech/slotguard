@@ -58,12 +58,16 @@ const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const dist2 = (x1, y1, x2, y2) => { const dx = x2 - x1, dy = y2 - y1; return dx * dx + dy * dy; };
 function mulberry32(seed) {
   let a = seed >>> 0;
-  return function () {
+  const rng = function () {
     a |= 0; a = a + 0x6D2B79F5 | 0;
     let t = Math.imul(a ^ a >>> 15, 1 | a);
     t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   };
+  // 暴露内部状态，进度存档可保存/恢复随机序列（续玩后布局与抽取可复现）
+  rng.getState = () => a >>> 0;
+  rng.setState = (s) => { a = (Number(s) >>> 0) | 0; };
+  return rng;
 }
 /* 子种子哈希：掉落/事件用 种子+层+回合+怪物ID，词缀用 种子+回合，
    不消耗主 rng 序列，每日种子下同操作可复现。 */
@@ -101,6 +105,7 @@ function todayLabel() {
 const store = {
   get(k, dft) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : dft; } catch (e) { return dft; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} },
+  remove(k) { try { localStorage.removeItem(k); } catch (e) {} },
 };
 
 /* 角色造型在绘制区用程序化 Canvas 矢量绘制（霓虹炫酷风）。 */
@@ -409,12 +414,316 @@ const G = {
   shopMessage: '', shopMessageTimer: 0,
   bagReturn: 'aim', bagMessage: '',
   armedCharge: 0, armedBounces: 0, volleyCharge: 0, volleyBounces: 0,
+  // 进度存档：savedRun 为已校验的本局快照（菜单「继续游戏」用）
+  savedRun: null, pendingNewMode: null, confirmDeleteSave: false, saveNotice: '',
+  dailyDate: '',           // 每日局所属日期（跨天续玩仍按原日期结算）
 };
 let nextId = 1;
 
 function isEndless() { return G.mode === 'endless' || G.mode === 'daily'; }
 function calcScore() {
   return G.lastFloorReached * 100 + G.kills * 10 + G.bossKills * 500;
+}
+function modeName(mode) {
+  return mode === 'daily' ? '每日无尽' : mode === 'endless' ? '无尽模式' : '普通模式';
+}
+
+/* ---------- 进度存档（本局快照，localStorage 'md-save'） ----------
+   每层开始/通关选遗物/撤离抉择、以及每个回合回到瞄准时自动存档；
+   退出游戏（关页面/回大厅/点「存档退出」）不结算，下次点「继续游戏」接着打。
+   战斗飞行中退出回到本回合开始的快照（怪物/金币/背包一并回滚，防刷）。
+   死亡/通关/撤离/放弃结算后清除存档。存档损坏时清掉并提示，不白屏。 */
+const SAVE_KEY = 'md-save';
+const SAVE_STABLE_STATES = ['aim', 'relic', 'evacuate'];
+function saveSnapshotState() {
+  if (SAVE_STABLE_STATES.indexOf(G.state) >= 0) return G.state;
+  if (G.state === 'shop' && SAVE_STABLE_STATES.indexOf(G.shopReturn) >= 0)
+    return G.shopReturn;
+  if (G.state === 'bag' && G.bagReturn === 'aim') return 'aim';
+  return null;
+}
+function saveRun() {
+  if (!G.runActive) return false;
+  const state = saveSnapshotState();
+  if (!state) return false; // 飞行/怪物回合中不覆盖上一回合的稳定快照
+  const snap = {
+    v: 1, savedAt: Date.now(), state,
+    mode: G.mode, seed: G.seed,
+    rngState: G.rng && G.rng.getState ? G.rng.getState() : G.seed,
+    dailyDate: G.dailyDate, dailyShardEligible: !!G.dailyShardEligible,
+    floor: G.floor, lastFloorReached: G.lastFloorReached,
+    hp: G.hp, maxHp: G.maxHp, shield: G.shield,
+    relics: { ...G.relics }, runBuffs: { ...G.runBuffs },
+    turn: G.turn, kills: G.kills, totalHits: G.totalHits,
+    hitCounter: G.hitCounter, bossKills: G.bossKills,
+    elapsed: Math.max(0, (performance.now() - G.startAt) / 1000),
+    runCoins: G.runCoins, shopCoins: G.shop.coins,
+    inventory: { ...G.shop.inventory }, runShards: G.runShards,
+    stacks: { ...G.stacks }, slowArmed: G.slowArmed,
+    advanceShield: G.advanceShield, nextTwinCores: G.nextTwinCores,
+    armedCharge: G.armedCharge, armedBounces: G.armedBounces,
+    killsSinceDrop: G.killsSinceDrop,
+    eventCooldownUntilTurn: G.eventCooldownUntilTurn,
+    eventMissStreak: G.eventMissStreak,
+    ballSpawnCounter: G.ballSpawnCounter, dropCounter: G.dropCounter,
+    nextId: nextId, funStats: { ...G.funStats },
+    relicChoices: state === 'relic' ? G.relicChoices.map(r => r.id) : [],
+    monsters: G.monsters.filter(m => !m.dead).map(m => ({
+      id: m.id, type: m.type, x: m.x, y: m.y, baseX: m.baseX,
+      hp: m.hp, maxHp: m.maxHp, atk: m.atk, climb: m.climb,
+      affixes: m.affixes.slice(), hardenedHits: m.hardenedHits,
+      bossDropStage: m.bossDropStage,
+    })),
+    pegs: G.pegs.map(p => ({ x: p.x, y: p.y })),
+    drops: G.drops.filter(d => !d.dead && d.ttl > 0).map(d => ({
+      id: d.id, type: d.type, x: d.x, y: d.y, ttl: d.ttl, phase: d.phase,
+    })),
+    shard: G.shard ? { x: G.shard.x, y: G.shard.y, amount: G.shard.amount, phase: G.shard.phase } : null,
+  };
+  G.savedRun = snap;
+  store.set(SAVE_KEY, snap);
+  return true;
+}
+function clearSave() {
+  G.savedRun = null;
+  G.pendingNewMode = null;
+  G.confirmDeleteSave = false;
+  store.remove(SAVE_KEY);
+}
+/* 菜单商店购买后同步存档里的金币/背包快照，续玩时不回滚刚买的东西 */
+function syncSavedShop(pending) {
+  if (!G.savedRun) return;
+  G.savedRun.shopCoins = G.shop.coins;
+  G.savedRun.inventory = { ...G.shop.inventory };
+  if (pending && pending.kind === 'perm' && pending.id === 'life' &&
+      G.savedRun.mode !== 'daily') {
+    G.savedRun.maxHp += 4;
+    G.savedRun.hp = Math.min(G.savedRun.maxHp, G.savedRun.hp + 4);
+  }
+  G.savedRun.savedAt = Date.now();
+  store.set(SAVE_KEY, G.savedRun);
+}
+function saveNum(v, dft) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : dft;
+}
+function saveInt(v, lo, hi, dft) {
+  return clamp(Math.floor(saveNum(v, dft)), lo, hi);
+}
+/* 校验并规整存档；任何关键字段不合法返回 null（调用方清档兜底） */
+function normalizeSave(raw) {
+  try {
+    if (!raw || typeof raw !== 'object' || raw.v !== 1) return null;
+    if (['normal', 'endless', 'daily'].indexOf(raw.mode) < 0) return null;
+    if (SAVE_STABLE_STATES.indexOf(raw.state) < 0) return null;
+    const floor = saveInt(raw.floor, 1, 9999, 0);
+    if (floor < 1 || (raw.mode === 'normal' && floor > 5)) return null;
+    if (raw.state === 'evacuate' &&
+        (raw.mode === 'normal' || floor % 10 !== 0)) return null;
+    const maxHp = saveInt(raw.maxHp, 1, 9999, 0);
+    const hp = saveInt(raw.hp, 0, 9999, 0);
+    if (maxHp < 1 || hp < 1 || hp > maxHp) return null;
+    const seed = Math.floor(saveNum(raw.seed, NaN));
+    if (!Number.isFinite(seed)) return null;
+    if (!Array.isArray(raw.monsters) || raw.monsters.length > 40) return null;
+    if (raw.state === 'aim' && raw.monsters.length === 0) return null;
+    const monsters = [];
+    for (const m of raw.monsters) {
+      if (!m || !MON_TYPES[m.type]) return null;
+      const mMax = saveInt(m.maxHp, 1, 1000000, 0);
+      const mHp = saveInt(m.hp, 0, 1000000, 0);
+      if (mMax < 1 || mHp < 1 || mHp > mMax) return null;
+      monsters.push({
+        id: saveInt(m.id, 1, 100000000, floor * 100 + monsters.length + 1),
+        type: m.type,
+        x: clamp(saveNum(m.x, W / 2), WALL + 8, W - WALL - 8),
+        y: clamp(saveNum(m.y, 420), 70, H - 30),
+        baseX: clamp(saveNum(m.baseX, saveNum(m.x, W / 2)), 30, W - 30),
+        hp: mHp, maxHp: mMax,
+        atk: saveInt(m.atk, 1, 100000, MON_TYPES[m.type].atk),
+        climb: clamp(saveNum(m.climb, MON_TYPES[m.type].climb), 1, 300),
+        affixes: Array.isArray(m.affixes)
+          ? m.affixes.filter(id => MON_AFFIXES.some(a => a.id === id)).slice(0, 3) : [],
+        hardenedHits: saveInt(m.hardenedHits, 0, 3, 0),
+        bossDropStage: saveInt(m.bossDropStage, 0, 3, 0),
+      });
+    }
+    let relicChoices = [];
+    if (raw.state === 'relic') {
+      if (!Array.isArray(raw.relicChoices) || raw.relicChoices.length !== 3)
+        return null;
+      relicChoices = raw.relicChoices.filter(id => RELIC_BY_ID[id]);
+      if (relicChoices.length !== 3 ||
+          new Set(relicChoices).size !== 3) return null;
+    }
+    const relics = {};
+    if (raw.relics && typeof raw.relics === 'object')
+      for (const r of RELICS) {
+        const n = saveInt(raw.relics[r.id], 0, 50, 0);
+        if (n > 0) relics[r.id] = n;
+      }
+    const runBuffs = {};
+    for (const b of RUN_BUFFS)
+      runBuffs[b.id] = saveInt(raw.runBuffs && raw.runBuffs[b.id], 0, b.max, 0);
+    const stacks = {};
+    for (const id of ['magnet', 'frenzy', 'splitHead', 'clover'])
+      stacks[id] = saveInt(raw.stacks && raw.stacks[id], 0, 3, 0);
+    const inventory = {};
+    if (raw.inventory && typeof raw.inventory === 'object')
+      for (const item of SHOP_ITEMS) {
+        const n = saveInt(raw.inventory[item.id], 0, INVENTORY_CAP, 0);
+        if (n > 0) inventory[item.id] = n;
+      }
+    const pegs = (Array.isArray(raw.pegs) ? raw.pegs : []).slice(0, 32)
+      .filter(p => p && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)))
+      .map(p => ({ x: clamp(Number(p.x), 20, W - 20), y: clamp(Number(p.y), 180, H - 30) }));
+    const drops = (Array.isArray(raw.drops) ? raw.drops : []).slice(0, 3)
+      .filter(d => d && DROP_BY_ID[d.type] && saveNum(d.ttl, 0) > 0)
+      .map((d, i) => ({
+        id: saveInt(d.id, 0, 100000000, i), type: d.type,
+        x: clamp(saveNum(d.x, W / 2), WALL + 20, W - WALL - 20),
+        y: clamp(saveNum(d.y, 420), LINE_Y + 20, H - 50),
+        ttl: clamp(saveNum(d.ttl, 8), 0.1, 8),
+        phase: saveNum(d.phase, 0),
+      }));
+    let shard = null;
+    if (raw.shard && typeof raw.shard === 'object') {
+      const amount = saveInt(raw.shard.amount, 0, SHARD_RUN_CAP, 0);
+      if (amount > 0 && raw.mode !== 'normal') shard = {
+        x: clamp(saveNum(raw.shard.x, W / 2), 30, W - 30),
+        y: clamp(saveNum(raw.shard.y, 420), 200, H - 60),
+        amount, phase: saveNum(raw.shard.phase, 0),
+      };
+    }
+    const fun = raw.funStats && typeof raw.funStats === 'object' ? raw.funStats : {};
+    return {
+      v: 1, savedAt: saveNum(raw.savedAt, Date.now()), state: raw.state,
+      mode: raw.mode, seed,
+      rngState: saveNum(raw.rngState, seed) >>> 0,
+      dailyDate: typeof raw.dailyDate === 'string' && /^\d{8}$/.test(raw.dailyDate)
+        ? raw.dailyDate : (raw.mode === 'daily' ? String(seed) : ''),
+      dailyShardEligible: !!raw.dailyShardEligible,
+      floor, lastFloorReached: Math.max(floor, saveInt(raw.lastFloorReached, 1, 9999, floor)),
+      hp, maxHp, shield: saveInt(raw.shield, 0, 999, 0),
+      relics, runBuffs,
+      turn: saveInt(raw.turn, 0, 1000000, 0),
+      kills: saveInt(raw.kills, 0, 1000000, 0),
+      totalHits: saveInt(raw.totalHits, 0, 10000000, 0),
+      hitCounter: saveInt(raw.hitCounter, 0, 10000000, 0),
+      bossKills: saveInt(raw.bossKills, 0, 100000, 0),
+      elapsed: clamp(saveNum(raw.elapsed, 0), 0, 86400),
+      runCoins: saveInt(raw.runCoins, 0, 10000000, 0),
+      shopCoins: saveInt(raw.shopCoins, 0, 10000000, 0),
+      inventory, runShards: saveInt(raw.runShards, 0, SHARD_RUN_CAP, 0),
+      stacks, slowArmed: saveInt(raw.slowArmed, 0, 2, 0),
+      advanceShield: saveInt(raw.advanceShield, 0, 2, 0),
+      nextTwinCores: saveInt(raw.nextTwinCores, 0, 3, 0),
+      armedCharge: clamp(saveNum(raw.armedCharge, 0), 0, 8),
+      armedBounces: saveInt(raw.armedBounces, 0, 30, 0),
+      killsSinceDrop: saveInt(raw.killsSinceDrop, 0, 12, 0),
+      eventCooldownUntilTurn: saveInt(raw.eventCooldownUntilTurn, 0, 1000000, 0),
+      eventMissStreak: saveInt(raw.eventMissStreak, 0, 3, 0),
+      ballSpawnCounter: saveInt(raw.ballSpawnCounter, 0, 10000000, 0),
+      dropCounter: saveInt(raw.dropCounter, 0, 10000000, 0),
+      nextId: saveInt(raw.nextId, 1, 100000000, 1),
+      funStats: {
+        dropsSpawned: saveInt(fun.dropsSpawned, 0, 1000000, 0),
+        dropsPicked: saveInt(fun.dropsPicked, 0, 1000000, 0),
+        eventsTriggered: saveInt(fun.eventsTriggered, 0, 1000000, 0),
+        affixesGranted: saveInt(fun.affixesGranted, 0, 1000000, 0),
+      },
+      relicChoices, monsters, pegs, drops, shard,
+    };
+  } catch (e) {
+    return null;
+  }
+}
+function loadSavedRun() {
+  let raw = null;
+  try {
+    const text = localStorage.getItem(SAVE_KEY);
+    if (!text) return null;
+    raw = JSON.parse(text);
+  } catch (e) {
+    raw = null;
+  }
+  const snap = normalizeSave(raw);
+  if (!snap) {
+    // 存档损坏：清掉坏档回到菜单，绝不白屏
+    store.remove(SAVE_KEY);
+    G.saveNotice = '之前的进度存档已损坏，已清除，可开新局';
+    return null;
+  }
+  return snap;
+}
+function continueRun() {
+  const snap = normalizeSave(G.savedRun);
+  if (!snap) {
+    clearSave();
+    G.saveNotice = '之前的进度存档已损坏，已清除，可开新局';
+    G.state = 'menu';
+    return false;
+  }
+  G.mode = snap.mode;
+  G.seed = snap.seed;
+  G.dailyDate = snap.dailyDate;
+  G.dailyShardEligible = snap.dailyShardEligible;
+  G.rng = mulberry32(snap.seed);
+  G.rng.setState(snap.rngState);
+  G.runActive = true;
+  G.floor = snap.floor;
+  G.lastFloorReached = snap.lastFloorReached;
+  G.hp = snap.hp; G.maxHp = snap.maxHp; G.shield = snap.shield;
+  G.relics = { ...snap.relics };
+  G.runBuffs = { ...snap.runBuffs };
+  G.turn = snap.turn; G.kills = snap.kills;
+  G.totalHits = snap.totalHits; G.hitCounter = snap.hitCounter;
+  G.bossKills = snap.bossKills; G.score = 0; G.settled = '';
+  G.startAt = performance.now() - snap.elapsed * 1000;
+  G.elapsed = snap.elapsed;
+  G.runCoins = snap.runCoins;
+  G.settlementCoins = 0; G.dailyRewardCoins = 0; G.rewardGranted = false;
+  G.shop.coins = snap.shopCoins;         // 金币余额/背包按快照恢复
+  G.shop.inventory = { ...snap.inventory };
+  saveShop();
+  G.runShards = snap.runShards;
+  G.stacks = { ...snap.stacks };
+  G.slowArmed = snap.slowArmed;
+  G.advanceShield = snap.advanceShield;
+  G.nextTwinCores = snap.nextTwinCores;
+  G.armedCharge = snap.armedCharge;
+  G.armedBounces = snap.armedBounces;
+  G.volleyCharge = 0; G.volleyBounces = 0;
+  G.killsSinceDrop = snap.killsSinceDrop;
+  G.eventCooldownUntilTurn = snap.eventCooldownUntilTurn;
+  G.eventMissStreak = snap.eventMissStreak;
+  G.ballSpawnCounter = snap.ballSpawnCounter;
+  G.dropCounter = snap.dropCounter;
+  nextId = Math.max(nextId, snap.nextId);
+  G.funStats = { ...snap.funStats };
+  G.monsters = snap.monsters.map(m => {
+    const def = MON_TYPES[m.type];
+    return {
+      ...m, sprite: def.sprite, name: def.name, r: def.r,
+      flash: 0, squash: 0, kx: 0, ky: 0,
+      wob: (m.id % 17) / 17 * Math.PI * 2, dead: false,
+      fromY: m.y, toY: m.y,
+    };
+  });
+  G.pegs = snap.pegs.map(p => ({ x: p.x, y: p.y, r: 7, flash: 0 }));
+  G.drops = snap.drops.map(d => ({ ...d, maxTtl: 8, dead: false }));
+  G.shard = snap.shard ? { ...snap.shard } : null;
+  G.shardNotice = null;
+  G.relicChoices = snap.relicChoices.map(id => RELIC_BY_ID[id]);
+  G.balls = []; G.launchQueue = []; G.particles = []; G.floaters = [];
+  G.bolts = []; G.rings = []; G.blackholes = []; G.aim = null;
+  G.combo = 0; G.healThisTurn = 0; G.confirmAbandon = false;
+  G.eventBannerTimer = 0; G.shopConfirm = null; G.bagMessage = '';
+  G.pendingNewMode = null; G.confirmDeleteSave = false; G.saveNotice = '';
+  G.state = snap.state;
+  showBanner('继续游戏 · 第 ' + snap.floor + ' 层');
+  addFloater(W / 2, 196, '已恢复存档 · ' + modeName(snap.mode), '#69db7c', 15);
+  return true;
 }
 /* 每日同种子局禁用永久升级加成，保证种子公平；商店价格全模式固定。 */
 function permLevel(id) { return G.shop.permanent[id] || 0; }
@@ -506,6 +815,8 @@ function confirmPurchase() {
     }
   }
   saveShop();
+  // 购买结果写进进度存档：局内重存快照，菜单购买同步金币/背包
+  if (G.runActive) saveRun(); else syncSavedShop(pending);
   G.shopMessage = '已购买 ' + purchaseName(pending.kind, pending.id) +
     '，余额 ' + G.shop.coins + ' 金币';
   G.shopMessageTimer = 2.6;
@@ -637,6 +948,7 @@ function useInventoryItem(id) {
     addFloater(HERO.x, HERO.y - 46, '生命药剂 +' + heal, '#69db7c', 16);
   }
   if (G.state === 'aim' && aliveMonsters().length === 0) floorCleared();
+  else if (G.state === 'aim') saveRun(); // 背包使用结果立即存档
   return true;
 }
 function stats() {
@@ -662,8 +974,9 @@ function startRun(mode, seedOverride) {
   G.mode = mode;
   G.seed = seedOverride != null ? seedOverride
     : (mode === 'daily' ? todaySeed() : Math.floor(Math.random() * 90000000) + 10000000);
+  G.dailyDate = mode === 'daily' ? String(todaySeed()) : '';
   G.dailyShardEligible = mode === 'daily' &&
-    G.collection.dailyShardDate !== String(todaySeed());
+    G.collection.dailyShardDate !== G.dailyDate;
   G.rng = mulberry32(G.seed);
   G.runActive = true;
   G.runBuffs = { attack: 0, bounce: 0, life: 0, crit: 0 };
@@ -687,8 +1000,11 @@ function startRun(mode, seedOverride) {
   G.shard = null; G.runShards = 0; G.shardNotice = null;
   setupFloor(1);
   G.state = 'aim';
+  G.pendingNewMode = null; G.confirmDeleteSave = false; G.saveNotice = '';
+  saveRun(); // 开局即存档（覆盖旧存档），退出后可继续
   showBanner(mode === 'endless' ? '无尽模式 · 第 1 层'
     : mode === 'daily' ? '每日无尽 · 第 1 层' : '第 1 层');
+  addFloater(W / 2, 196, '已自动存档 · 退出后可继续', '#69db7c', 14);
 }
 function showBanner(t) { G.banner = t; G.bannerTimer = 1.6; }
 
@@ -799,7 +1115,7 @@ function grantShard(amount) {
   }
   if (G.mode === 'daily' && G.dailyShardEligible) {
     G.dailyShardEligible = false;
-    G.collection.dailyShardDate = String(todaySeed()); // 仅当日首局计收集
+    G.collection.dailyShardDate = G.dailyDate || String(todaySeed()); // 仅当日首局计收集
     store.set('md-collection', G.collection);
   }
   G.runShards += amount;
@@ -1334,6 +1650,7 @@ function endVolley() {
     ringBurst(HERO.x, HERO.y + 30, '#63e6be');
     SFX.eventGood();
     G.state = 'aim';
+    saveRun();
     return;
   }
   // 怪物回合：向上爬
@@ -1407,12 +1724,14 @@ function finishEnemyTurn() {
   if (G.hp <= 0) { gameOver(false); return; }
   if (aliveMonsters().length === 0) { floorCleared(); return; }
   G.state = 'aim';
+  saveRun(); // 每回合开始自动存档
 }
 function floorCleared() {
   burst(W / 2, 380, '#ffd43b', 40, 260);
   if (G.mode === 'normal' && G.floor >= 5) { gameOver(true); return; }
   if (isEndless() && G.floor % 10 === 0) {
     G.state = 'evacuate'; // 每 10 层 Boss 后可撤离结算或继续深入
+    saveRun(); // 通关自动存档，退出后回到撤离抉择
     SFX.relic();
     return;
   }
@@ -1427,6 +1746,7 @@ function offerRelic() {
     G.relicChoices.push(pool.splice(j, 1)[0]);
   }
   G.state = 'relic';
+  saveRun(); // 通关自动存档，退出后回到选遗物
   SFX.relic();
 }
 function chooseRelic(i) {
@@ -1438,8 +1758,10 @@ function chooseRelic(i) {
   SFX.relic();
   setupFloor(G.floor + 1);
   G.state = 'aim';
+  saveRun(); // 每层开始自动存档
   const bossFloor = G.mode === 'normal' ? G.floor === 5 : G.floor % 10 === 0;
   showBanner('第 ' + G.floor + ' 层' + (bossFloor ? ' · 地牢君主!' : ''));
+  addFloater(W / 2, 196, '已自动存档', '#69db7c', 14);
 }
 function grantSettlementCoins(win, settled) {
   if (G.rewardGranted) return 0;
@@ -1453,10 +1775,11 @@ function grantSettlementCoins(win, settled) {
     reward = Math.min(220, 25 + G.lastFloorReached * 7 + G.bossKills * 30);
   }
   let dailyReward = 0;
+  const dailyDate = G.dailyDate || String(todaySeed());
   if (G.mode === 'daily' && G.lastFloorReached >= 5 &&
-      G.shop.dailyRewardDate !== String(todaySeed())) {
+      G.shop.dailyRewardDate !== dailyDate) {
     dailyReward = 60;
-    G.shop.dailyRewardDate = String(todaySeed());
+    G.shop.dailyRewardDate = dailyDate;
   }
   G.settlementCoins = reward;
   G.dailyRewardCoins = dailyReward;
@@ -1472,6 +1795,7 @@ function gameOver(win, settled) {
   G.score = calcScore();
   grantSettlementCoins(win, settled);
   G.runActive = false;
+  clearSave(); // 本局已结算，进度存档清除
   // 碎片结算：死亡/撤离/通关入账；未满 10 层主动退出不结算
   if (!(settled === 'abandon' && G.lastFloorReached < 10)) bankShards();
   else G.runShards = 0;
@@ -1483,9 +1807,10 @@ function gameOver(win, settled) {
     best.bestScore = Math.max(best.bestScore || 0, G.score);
   }
   if (G.mode === 'daily') {
-    best.dailyDone = String(todaySeed());
-    if (best.dailyScoreDate !== String(todaySeed()) || G.score > (best.dailyBestScore || 0)) {
-      best.dailyScoreDate = String(todaySeed());
+    const dailyDate = G.dailyDate || String(todaySeed());
+    best.dailyDone = dailyDate;
+    if (best.dailyScoreDate !== dailyDate || G.score > (best.dailyBestScore || 0)) {
+      best.dailyScoreDate = dailyDate;
       best.dailyBestScore = G.score;
     }
   }
@@ -2300,7 +2625,9 @@ function drawHUD() {
       { size: 15, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
   }
   if (G.state === 'aim') {
-    if (!G.aim) text('按住拖拽瞄准，松开发射弹珠', W / 2 - 34, H - 132, 15, '#dde1f2', 'center');
+    button(12, H - 112, 100, 44, '存档退出', 'save-exit',
+      { size: 15, bg: '#0d3b2e', border: '#69db7c', color: '#b2f2bb' });
+    if (!G.aim) text('按住拖拽瞄准，松开发射弹珠', W / 2, H - 132, 15, '#dde1f2', 'center');
     const abandonLabel = G.confirmAbandon
       ? (isEndless() && G.floor < 10 && G.runShards > 0 ? '碎片不结算?' : '再点确认')
       : (isEndless() && G.floor >= 10 ? '撤离结算' : '放弃本局');
@@ -2380,40 +2707,83 @@ function drawAim() {
 
 function drawMenu() {
   rect(0, 0, W, H, 'rgba(5,5,18,0.80)');
-  glowCircle(W / 2, 128, 62, '#4dd8ff', 0.30);
-  ring(W / 2, 128, 58, 'rgba(77,216,255,0.38)', 2);
-  ring(W / 2, 128, 46, 'rgba(255,77,216,0.30)', 1.5);
-  drawCharacter('hero', W / 2, 128, 88, {});
-  drawCharacter('slime', 72, 164, 62, {});
-  drawCharacter('bat', W - 72, 158, 68, {});
-  drawCharacter('skeleton', 72, 240, 58, {});
-  drawCharacter('boss', W - 72, 242, 72, {});
-  glowText('弹珠地牢', W / 2, 224, 52, '#ffffff', 'center', '#b388ff');
-  thickLine(W / 2 - 86, 249, W / 2 + 86, 249, 2.5, '#4dd8ff');
-  text('MARBLE DUNGEON', W / 2, 262, 14, '#c9a7ff', 'center', true);
-  text('拖拽发射弹珠 · 反弹撞怪 · 遗物构筑', W / 2, 284, 15, '#dde1f2', 'center');
-  button(60, 306, W - 120, 54, '普通模式 · 5 层', 'start-normal', { size: 20, bg: '#3a2d5e' });
-  button(60, 370, W - 120, 54, '无尽模式 · 碎片收集', 'start-endless',
+  glowCircle(W / 2, 112, 56, '#4dd8ff', 0.30);
+  ring(W / 2, 112, 52, 'rgba(77,216,255,0.38)', 2);
+  ring(W / 2, 112, 41, 'rgba(255,77,216,0.30)', 1.5);
+  drawCharacter('hero', W / 2, 112, 80, {});
+  drawCharacter('slime', 72, 148, 56, {});
+  drawCharacter('bat', W - 72, 142, 62, {});
+  drawCharacter('skeleton', 72, 222, 52, {});
+  drawCharacter('boss', W - 72, 224, 66, {});
+  glowText('弹珠地牢', W / 2, 202, 48, '#ffffff', 'center', '#b388ff');
+  thickLine(W / 2 - 86, 226, W / 2 + 86, 226, 2.5, '#4dd8ff');
+  text('MARBLE DUNGEON', W / 2, 240, 13.5, '#c9a7ff', 'center', true);
+  text('拖拽发射弹珠 · 反弹撞怪 · 遗物构筑', W / 2, 260, 14.5, '#dde1f2', 'center');
+  const saved = G.savedRun;
+  let y = saved ? 276 : 288;
+  if (saved) {
+    // 继续游戏：显示模式、层数、生命与本局碎片
+    const bx = 36, bw = W - 72, bh = 58;
+    neonRRect(bx, y, bw, bh, 14, '#14532d', '#052e16', '#69db7c');
+    rect(bx + 7, y + bh / 2 - 7, 2.5, 14, 'rgba(105,219,124,0.85)');
+    rect(bx + bw - 9.5, y + bh / 2 - 7, 2.5, 14, 'rgba(105,219,124,0.85)');
+    glowText('继续游戏 · ' + modeName(saved.mode) + ' · 第 ' + saved.floor + ' 层',
+      W / 2, y + 22, 20, '#d3f9d8', 'center', '#69db7c');
+    text('生命 ' + saved.hp + '/' + saved.maxHp + ' · 回合 ' + saved.turn +
+      (saved.mode !== 'normal' ? ' · 本局碎片 +' + saved.runShards : '') +
+      ' · 已自动存档', W / 2, y + 44, 13, '#b2f2bb', 'center');
+    G.buttons.push({ x: bx, y, w: bw, h: bh, action: 'continue' });
+    y += bh + 10;
+  }
+  const modeH = saved ? 48 : 54;
+  button(60, y, W - 120, modeH, '普通模式 · 5 层', 'start-normal', { size: 20, bg: '#3a2d5e' });
+  y += modeH + 8;
+  button(60, y, W - 120, modeH, '无尽模式 · 碎片收集', 'start-endless',
     { size: 20, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
+  y += modeH + 8;
   const dailyDone = G.best.dailyDone === String(todaySeed());
-  button(60, 434, W - 120, 54,
+  button(60, y, W - 120, modeH,
     '每日挑战 · 同种子 ' + todayLabel() + (dailyDone ? '（已打）' : ''),
     'start-daily', { size: 16, border: '#66d9e8', color: '#a5f3fc' });
-  button(24, 498, 178, 48,
+  y += modeH + 10;
+  button(24, y, 178, 48,
     '¥ 碎片图鉴 ' + G.collection.shards + '/98',
     'collection', { size: 16, border: '#e8a812', color: '#ffe066' });
-  button(218, 498, 178, 48,
+  button(218, y, 178, 48,
     '游戏商店 · ● ' + G.shop.coins,
     'shop', { size: 16, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
-  text('击杀得金币；商店买道具，背包里战斗中使用', W / 2, 572, 14, '#ffd43b', 'center');
-  text('无尽每 10 层 Boss 后可撤离结算；第 5 层起刷碎片', W / 2, 596, 14, '#dde1f2', 'center');
-  text('金币是纯游戏货币，不与人民币碎片兑换', W / 2, 620, 14, '#bcc1d8', 'center');
-  text(SHARD_DISCLAIMER, W / 2, 646, 12.5, '#e8c97a', 'center', true);
+  y += 66;
+  if (G.saveNotice) {
+    text(G.saveNotice, W / 2, y, 13.5, '#ffb3b3', 'center', true);
+    y += 22;
+  }
+  text('每层与每回合自动存档，退出后点「继续游戏」接着打', W / 2, y, 13.5, '#b2f2bb', 'center');
+  text('无尽每 10 层 Boss 后可撤离结算；第 5 层起刷碎片', W / 2, y + 22, 13.5, '#dde1f2', 'center');
+  text('金币是纯游戏货币，不与人民币碎片兑换', W / 2, y + 44, 13.5, '#bcc1d8', 'center');
+  text(SHARD_DISCLAIMER, W / 2, y + 66, 12.5, '#e8c97a', 'center', true);
   const records = [];
   if (G.best.bestFloor > 0) records.push('普通最佳 ' + G.best.bestFloor + ' 层 · 通关 ' + (G.best.wins || 0) + ' 次');
   if (G.best.bestEndlessFloor > 0) records.push('无尽最佳 ' + G.best.bestEndlessFloor + ' 层 · ' + (G.best.bestScore || 0) + ' 分');
-  if (records.length) text(records.join('　'), W / 2, 672, 13.5, '#ffd43b', 'center');
+  if (records.length) text(records.join('　'), W / 2, y + 90, 13.5, '#ffd43b', 'center');
   button(W - 68, 10, 58, 44, muted ? '静音' : '音效', 'mute', { size: 14, border: '#6b5a9e' });
+  if (saved)
+    button(10, 10, 92, 44, G.confirmDeleteSave ? '确认删除?' : '删除存档',
+      'delete-save', { size: 13.5, border: G.confirmDeleteSave ? '#ff6b6b' : '#6b5a9e',
+        color: G.confirmDeleteSave ? '#ffb3b3' : '#bcc1d8' });
+  if (G.pendingNewMode && saved) {
+    // 开新局会覆盖进行中的存档，先确认防误触
+    rect(0, 0, W, H, 'rgba(5,3,12,0.74)');
+    panel(36, 238, W - 72, 272, '#ffd43b');
+    text('已有进行中的存档', W / 2, 278, 24, '#ffffff', 'center', true);
+    text(modeName(saved.mode) + ' · 第 ' + saved.floor + ' 层 · 生命 ' +
+      saved.hp + '/' + saved.maxHp, W / 2, 312, 16, '#b2f2bb', 'center', true);
+    text('开新局会覆盖这份进度，无法恢复', W / 2, 340, 14.5, '#ffb3b3', 'center');
+    button(64, 362, W - 128, 50, '继续游戏', 'continue',
+      { size: 18, bg: '#14532d', border: '#69db7c', color: '#d3f9d8' });
+    button(64, 422, 138, 50, '取消', 'cancel-new', { size: 17, border: '#6b5a9e' });
+    button(218, 422, 138, 50, '覆盖开新局', 'confirm-new',
+      { size: 17, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
+  }
 }
 function drawShardBar(x, y, cell, gap) {
   // 100 格进度：已收集金色，未收集深色，最后 2 格灰色永不投放
@@ -2442,7 +2812,7 @@ function drawCollection() {
     '一张 100 元图鉴分成 100 份，只投放前 98 份',
     '无尽第 5 层起刷新，每层至多 1 个，碰到随机得几份',
     '越接近 98 刷新越稀有；每局最多计 8 份',
-    '未满 10 层主动退出不结算；每日仅首局计收集',
+    '未满 10 层放弃本局不结算；存档退出可继续打',
     '碎片零积分，只解锁称号与图鉴收藏',
   ];
   lines.forEach((l, i) => text(l, W / 2, 436 + i * 26, 14.5, '#dde1f2', 'center'));
@@ -2465,7 +2835,7 @@ function drawEvacuate() {
   button(64, 444, 138, 52, '撤离结算', 'evacuate-leave', { size: 18, bg: '#3a2d5e' });
   button(218, 444, 138, 52, '游戏商店', 'shop',
     { size: 18, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
-  text('撤离后积分、碎片与结算金币立即入账', W / 2, 524, 13.5, '#bcc1d8', 'center');
+  text('已自动存档，可退出下次继续；撤离后立即结算入账', W / 2, 524, 13.5, '#bcc1d8', 'center');
 }
 function drawShardNotice() {
   rect(0, 0, W, H, 'rgba(8,5,18,0.82)');
@@ -2475,7 +2845,7 @@ function drawShardNotice() {
   text('人民币碎片（虚拟收集）', W / 2, 322, 22, '#ffffff', 'center', true);
   wrapText(SHARD_DISCLAIMER, 17).forEach((l, i) =>
     text(l, W / 2, 356 + i * 24, 15, '#e8c97a', 'center', true));
-  text('每局最多计 8 份，未满 10 层主动退出不结算',
+  text('每局最多计 8 份，未满 10 层放弃不结算，存档退出可继续',
     W / 2, 412, 13.5, '#dde1f2', 'center');
   button(64, 436, W - 128, 52, '知道了，继续拾取', 'shard-notice-ok',
     { size: 18, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
@@ -2517,7 +2887,7 @@ function drawRelicChoice() {
   text('点选一张卡片继续深入地牢', W / 2, 522, 14, '#bcc1d8', 'center');
   button(105, 546, 210, 50, '游戏商店 · ● ' + G.shop.coins, 'shop',
     { size: 17, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
-  text('买完返回这里继续选遗物', W / 2, 620, 13, '#9aa0b8', 'center');
+  text('已自动存档 · 买完返回这里继续选遗物', W / 2, 620, 13, '#9aa0b8', 'center');
 }
 
 function fmtTime(sec) {
@@ -2532,7 +2902,9 @@ function drawEnd(win) {
     : G.settled === 'abandon' ? '已撤出地牢'
     : win ? '地牢通关!' : '倒在了第 ' + G.lastFloorReached + ' 层';
   text(title, W / 2, 256, 37, win ? '#ffd43b' : '#ff8787', 'center', true);
-  text(G.settled ? '积分、碎片与金币已结算入账'
+  text(G.settled === 'abandon' && G.lastFloorReached < 10
+    ? '未满 10 层放弃：碎片未结算，金币已入账'
+    : G.settled ? '积分、碎片与金币已结算入账'
     : win ? '地牢君主被你的弹珠打服了' : '弹珠滚落深坑，英雄暂退一步',
     W / 2, 292, 15, '#dde1f2', 'center');
   const modeName = G.mode === 'daily' ? '每日无尽（' + todayLabel() + '）'
@@ -2759,13 +3131,33 @@ function updateAim(p) {
 }
 function handleAction(action) {
   SFX.click();
+  if (action !== 'delete-save') G.confirmDeleteSave = false;
   if (action === 'mute') {
     muted = !muted;
     store.set('md-muted', muted);
     if (!muted) SFX.click();
-  } else if (action === 'start-normal') startRun('normal');
-  else if (action === 'start-endless') startRun('endless');
-  else if (action === 'start-daily') startRun('daily');
+  } else if (action === 'continue') continueRun();
+  else if (action === 'delete-save') {
+    if (G.confirmDeleteSave) { clearSave(); G.saveNotice = '进度存档已删除'; }
+    else G.confirmDeleteSave = true;
+  }
+  else if (action === 'cancel-new') G.pendingNewMode = null;
+  else if (action === 'confirm-new') {
+    const mode = G.pendingNewMode;
+    G.pendingNewMode = null;
+    if (mode) startRun(mode);
+  }
+  else if (action === 'save-exit') {
+    // 存档退出：保存进度回菜单，不结算（碎片/金币都留到本局结束）
+    saveRun();
+    toMenu();
+    G.saveNotice = '';
+  }
+  else if (action.indexOf('start-') === 0) {
+    const mode = action.slice(6);
+    if (G.savedRun && !G.runActive) G.pendingNewMode = mode; // 防误触覆盖存档
+    else startRun(mode);
+  }
   else if (action === 'again') startRun(G.mode);
   else if (action === 'menu') toMenu();
   else if (action === 'collection') G.state = 'collection';
@@ -2796,7 +3188,7 @@ function handleAction(action) {
   } else if (action === 'abandon') {
     if (G.confirmAbandon) {
       if (isEndless()) gameOver(false, 'abandon');
-      else toMenu();
+      else { clearSave(); G.runActive = false; toMenu(); }
     } else G.confirmAbandon = true;
   } else if (action.indexOf('relic-') === 0) {
     chooseRelic(parseInt(action.slice(6), 10));
@@ -2814,6 +3206,7 @@ function toMenu() {
   G.runBuffs = { attack: 0, bounce: 0, life: 0, crit: 0 };
   G.armedCharge = 0; G.armedBounces = 0; G.volleyCharge = 0; G.volleyBounces = 0;
   G.shopConfirm = null; G.shopMessage = ''; G.bagMessage = '';
+  G.pendingNewMode = null; G.confirmDeleteSave = false;
   G.mode = 'normal'; G.bossKills = 0; G.settled = '';
   G.rng = mulberry32(20261215);
   setupFloor(1);
@@ -2852,9 +3245,18 @@ cv.addEventListener('pointercancel', endDrag);
 cv.addEventListener('contextmenu', e => e.preventDefault());
 
 /* ---------- 启动 ---------- */
+G.savedRun = loadSavedRun(); // 有存档则菜单显示「继续游戏」；损坏已在里面兜底清除
 G.rng = mulberry32(20261215);
 setupFloor(1);
 G.state = 'menu';
+if (typeof window !== 'undefined' && window.addEventListener) {
+  // 退出/切后台：瞄准/选遗物/撤离抉择时补存；飞行中保留本回合开始的快照
+  window.addEventListener('pagehide', () => { saveRun(); });
+  if (typeof document !== 'undefined' && document.addEventListener)
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) saveRun();
+    });
+}
 let lastTs = 0;
 function frame(ts) {
   const dt = lastTs ? Math.min(0.033, (ts - lastTs) / 1000) : 0.016;
@@ -2875,7 +3277,8 @@ if (typeof window !== 'undefined') {
     addCoins, shopPrice, purchaseCheck, requestPurchase, confirmPurchase,
     openShop, closeShop, openBag, closeBag, useInventoryItem,
     inventoryCount, inventoryTotal, permLevel, permActive, grantSettlementCoins,
-    MAX_PARTICLES, MAX_TRAIL, burst, drawCharacter };
+    MAX_PARTICLES, MAX_TRAIL, burst, drawCharacter,
+    saveRun, continueRun, clearSave, loadSavedRun, normalizeSave, modeName };
 }
 </script>
 </body>
