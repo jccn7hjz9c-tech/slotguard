@@ -150,8 +150,9 @@ function noiseBurst(dur, vol, freq) {
   src.start();
 }
 const SFX = {
-  ping(combo) { const f = 620 + Math.min(combo, 16) * 45; tone(f, 0.09, 'triangle', 0.16); tone(f * 2.76, 0.05, 'sine', 0.07); },
-  peg(combo) { const f = 980 + Math.min(combo, 16) * 55; tone(f, 0.07, 'sine', 0.11); tone(f * 2.4, 0.04, 'sine', 0.05); },
+  ping(combo) { const f = (620 + Math.min(combo, 16) * 45) * G.comboPitch; tone(f, 0.09, 'triangle', 0.16); tone(f * 2.76, 0.05, 'sine', 0.07); },
+  peg(combo) { const f = (980 + Math.min(combo, 16) * 55) * G.comboPitch; tone(f, 0.07, 'sine', 0.11); tone(f * 2.4, 0.04, 'sine', 0.05); },
+  thump() { tone(72, 0.2, 'sine', 0.28, 38); tone(54, 0.24, 'sine', 0.2, 34, 0.02); },
   wall() { tone(300, 0.05, 'square', 0.05, 210); },
   crit() { tone(1400, 0.12, 'square', 0.12, 700); noiseBurst(0.08, 0.1, 3200); },
   kill() { tone(520, 0.16, 'square', 0.13, 130); noiseBurst(0.14, 0.13, 900); },
@@ -164,7 +165,7 @@ const SFX = {
   click() { tone(760, 0.05, 'triangle', 0.09); },
   drop() { tone(1180, 0.1, 'sine', 0.11, 1560); tone(1760, 0.08, 'sine', 0.07, null, 0.06); },
   pickup() { [880, 1174, 1568].forEach((f, i) => tone(f, 0.1, 'triangle', 0.12, null, i * 0.05)); },
-  boom() { noiseBurst(0.28, 0.2, 420); tone(120, 0.3, 'sine', 0.2, 45); },
+  boom() { noiseBurst(0.28, 0.2, 420); tone(120, 0.3, 'sine', 0.2, 45); SFX.thump(); },
   eventGood() { [784, 1046, 1318].forEach((f, i) => tone(f, 0.13, 'triangle', 0.12, null, i * 0.06)); },
   eventBad() { tone(330, 0.18, 'sawtooth', 0.1, 196); },
   eventFun() { [1046, 880, 1174, 1568].forEach((f, i) => tone(f, 0.09, 'sine', 0.1, null, i * 0.05)); },
@@ -183,23 +184,33 @@ const RELICS = [
   { id:'magnet',  icon:'磁', color:'#748ffc', name:'磁力核心', desc:'弹珠会微微吸附向附近的怪物' },
   { id:'chain',   icon:'雷', color:'#ffd43b', name:'连锁闪电', desc:'每命中 8 次，闪电劈一只怪造成 6 点伤害' },
   { id:'split',   icon:'裂', color:'#ffa8a8', name:'分裂弹',   desc:'弹珠首次撞墙时分裂出一颗小弹珠' },
+  { id:'wornGear',icon:'齿', color:'#ced4da', name:'磨损齿轮', desc:'每释放 3 次技能，下一次免费' },
+  { id:'storageBattery',icon:'电', color:'#ffe066', name:'储能电池', desc:'动能上限 100 → 150' },
+  { id:'unstablePotion',icon:'药', color:'#e599f7', name:'不稳定药剂', desc:'释放技能后随机球词缀 5 秒' },
+  { id:'endlessPower',icon:'∞', color:'#4dd8ff', name:'无尽动力', desc:'每关开始动能补满' },
+  { id:'masterGlove',icon:'手', color:'#ffd43b', name:'大师手套', desc:'解锁第二技能槽' },
 ];
 const RELIC_BY_ID = {};
 RELICS.forEach(r => { RELIC_BY_ID[r.id] = r; });
 
 /* ---------- 掉落道具（击杀掉落，弹珠触碰拾取，一次性收益） ---------- */
 const DROP_TYPES = [
-  { id:'bomb',     icon:'爆', color:'#ff922b', name:'爆弹',     weight:12, desc:'半径 90 爆炸，120% 攻击伤害' },
-  { id:'chip',     icon:'晶', color:'#ffd43b', name:'灵力晶片', weight:12, desc:'本发蓄力 +30%' },
-  { id:'gel',      icon:'胶', color:'#69db7c', name:'弹力胶',   weight:10, desc:'本发反弹 +3（坠坑弹回）' },
-  { id:'shield',   icon:'盾', color:'#63e6be', name:'护盾',     weight:8,  desc:'挡住 1 次怪物推进' },
-  { id:'twin',     icon:'双', color:'#4dabf7', name:'双生芯',   weight:8,  desc:'下发 +1 颗 60% 小球' },
-  { id:'magnet',   icon:'吸', color:'#748ffc', name:'磁铁弹珠', weight:10, desc:'吸附 150px 内掉落与碎片（上限 3）' },
-  { id:'frenzy',   icon:'狂', color:'#ff6b6b', name:'狂热药剂', weight:10, desc:'本层速度 +15%、伤害 +20%（上限 3）' },
-  { id:'gravity',  icon:'锚', color:'#b197fc', name:'重力锚',   weight:8,  desc:'下一次推进减速 40%（上限 2）' },
-  { id:'splitHead',icon:'裂', color:'#ffa8a8', name:'分裂弹头', weight:8,  desc:'撞墙分裂 50% 子弹（上限 3）' },
-  { id:'blackhole',icon:'洞', color:'#9775fa', name:'黑洞弹',   weight:6,  desc:'2 秒聚怪（同屏上限 2）' },
-  { id:'clover',   icon:'幸', color:'#51cf66', name:'幸运草',   weight:8,  desc:'正向事件权重 +10%（上限 3）' },
+  { id:'bomb',     icon:'爆', color:'#ff922b', name:'爆弹',     weight:10, desc:'半径 90 爆炸，120% 攻击伤害' },
+  { id:'chip',     icon:'晶', color:'#ffd43b', name:'灵力晶片', weight:10, desc:'本发蓄力 +30%' },
+  { id:'gel',      icon:'胶', color:'#69db7c', name:'弹力胶',   weight:8,  desc:'本发反弹 +3（坠坑弹回）' },
+  { id:'shield',   icon:'盾', color:'#63e6be', name:'护盾',     weight:6,  desc:'挡住 1 次怪物推进' },
+  { id:'twin',     icon:'双', color:'#4dabf7', name:'双生芯',   weight:6,  desc:'下发 +1 颗 60% 小球' },
+  { id:'magnet',   icon:'吸', color:'#748ffc', name:'磁铁弹珠', weight:8,  desc:'吸附 150px 内掉落与碎片（上限 3）' },
+  { id:'frenzy',   icon:'狂', color:'#ff6b6b', name:'狂热药剂', weight:8,  desc:'本层速度 +15%、伤害 +20%（上限 3）' },
+  { id:'gravity',  icon:'锚', color:'#b197fc', name:'重力锚',   weight:6,  desc:'下一次推进减速 40%（上限 2）' },
+  { id:'splitHead',icon:'裂', color:'#ffa8a8', name:'分裂弹头', weight:6,  desc:'撞墙分裂 50% 子弹（上限 3）' },
+  { id:'blackhole',icon:'洞', color:'#9775fa', name:'黑洞弹',   weight:5,  desc:'2 秒聚怪（同屏上限 2）' },
+  { id:'clover',   icon:'幸', color:'#51cf66', name:'幸运草',   weight:7,  desc:'正向事件权重 +10%（上限 3）' },
+  { id:'chainBolt',icon:'链', color:'#ffe066', name:'连锁闪电', weight:5,  desc:'本发命中 15% 弹射 3 目标（20% 伤害）' },
+  { id:'gravHole', icon:'洞', color:'#b197fc', name:'重力黑洞', weight:4,  desc:'撞墙 5 次/静止后中心黑洞拉怪 50px' },
+  { id:'neonTrail',icon:'影', color:'#ff4dd8', name:'霓虹残影', weight:5,  desc:'路径光迹 3 秒每秒 10 伤；动能越大球越大' },
+  { id:'splitCrystal',icon:'晶', color:'#66d9e8', name:'分裂晶体', weight:3, desc:'反弹>6 分裂 2 小球（30% 攻，碰撞 3 次）' },
+  { id:'phaseShift',icon:'相', color:'#a5d8ff', name:'相位偏移', weight:3, desc:'本发穿透不反弹，穿透伤害 +50%' },
 ];
 const DROP_BY_ID = {};
 DROP_TYPES.forEach(d => { DROP_BY_ID[d.id] = d; });
@@ -218,6 +229,11 @@ const SHOP_ITEMS = [
   { id:'splitHead', price:95, desc:'撞墙分裂子弹（上限 3）' },
   { id:'blackhole', price:110, desc:'在怪群中心聚怪 2 秒' },
   { id:'clover',    price:75, desc:'正向事件权重提升（上限 3）' },
+  { id:'chainBolt', price:95, desc:'下发命中 15% 弹射 3 目标' },
+  { id:'gravHole',  price:105, desc:'撞墙 5 次后中心黑洞拉怪' },
+  { id:'neonTrail', price:90, desc:'路径光迹每秒 10 伤·动能联动' },
+  { id:'splitCrystal', price:110, desc:'反弹>6 分裂 2 晶体小球' },
+  { id:'phaseShift', price:115, desc:'下发穿透不反弹·伤害 +50%' },
   { id:'heal',      price:65, desc:'立即回复 10 点生命' },
 ];
 const SHOP_ITEM_BY_ID = {};
@@ -255,6 +271,9 @@ function defaultShop() {
     inventory: {},
     permanent: { attack: 0, life: 0, drop: 0 },
     dailyRewardDate: '',
+    shelf: { ids: SHOP_ITEMS.slice(0, 8).map(i => i.id), locked: [], refreshes: 0 },
+    skills: { owned: { magnetStorm: { lv: 1, branch: '' } },
+      equipped: ['magnetStorm', null] },
     lifetimeEarned: 0,
     lifetimeSpent: 0,
   };
@@ -266,6 +285,29 @@ function normalizeShop(raw) {
   shop.lifetimeEarned = Math.max(0, Math.floor(Number(raw.lifetimeEarned) || 0));
   shop.lifetimeSpent = Math.max(0, Math.floor(Number(raw.lifetimeSpent) || 0));
   shop.dailyRewardDate = typeof raw.dailyRewardDate === 'string' ? raw.dailyRewardDate : '';
+  if (raw.shelf && typeof raw.shelf === 'object') {
+    const valid = id => SHOP_ITEMS.some(i => i.id === id);
+    const ids = [];
+    if (Array.isArray(raw.shelf.ids)) for (const id of raw.shelf.ids)
+      if (valid(id) && ids.indexOf(id) < 0 && ids.length < 8) ids.push(id);
+    for (const item of SHOP_ITEMS) { if (ids.length >= 8) break;
+      if (ids.indexOf(item.id) < 0) ids.push(item.id); }
+    shop.shelf = { ids,
+      locked: Array.isArray(raw.shelf.locked)
+        ? raw.shelf.locked.filter(id => ids.indexOf(id) >= 0) : [],
+      refreshes: Math.max(0, Math.floor(Number(raw.shelf.refreshes) || 0)) };
+  }
+  if (raw.skills && typeof raw.skills === 'object') {
+    const owned = { magnetStorm: { lv: 1, branch: '' } };
+    if (raw.skills.owned) for (const k of SKILLS) {
+      const o = raw.skills.owned[k.id];
+      if (o) owned[k.id] = { lv: clamp(Math.floor(Number(o.lv) || 1), 1, 3),
+        branch: o.branch === 'cost' || o.branch === 'power' ? o.branch : '' };
+    }
+    const eq = Array.isArray(raw.skills.equipped) ? raw.skills.equipped : [];
+    shop.skills = { owned, equipped: [0, 1].map(i =>
+      eq[i] && owned[eq[i]] ? eq[i] : (i === 0 ? 'magnetStorm' : null)) };
+  }
   if (raw.inventory && typeof raw.inventory === 'object') {
     for (const item of SHOP_ITEMS) {
       const n = Math.floor(Number(raw.inventory[item.id]) || 0);
@@ -285,14 +327,38 @@ function saveShop() { store.set('md-shop', G.shop); }
 
 /* ---------- 球词缀（发射 25% 随机 1 个；符文钉蓄满必赋 1 个；最多 2 种） ---------- */
 const AFFIX_TYPES = [
-  { id:'split',   icon:'裂', color:'#ffa8a8', name:'分裂', weight:20, desc:'首次命中分裂小球' },
-  { id:'explode', icon:'爆', color:'#ff922b', name:'爆炸', weight:20, desc:'命中溅射周围（0.5 秒冷却）' },
-  { id:'pierce',  icon:'穿', color:'#a5d8ff', name:'穿透', weight:15, desc:'穿透前 3 只怪物' },
-  { id:'magnet',  icon:'磁', color:'#748ffc', name:'磁吸', weight:20, desc:'本发吸附怪物' },
-  { id:'crit',    icon:'暴', color:'#ffd43b', name:'暴击', weight:25, desc:'暴击率 +25%，暴击 150% 伤害' },
+  { id:'split',   icon:'裂', color:'#ffa8a8', name:'分裂', weight:18, desc:'首次命中分裂小球' },
+  { id:'explode', icon:'爆', color:'#ff922b', name:'爆炸', weight:18, desc:'命中溅射周围（0.5 秒冷却）' },
+  { id:'pierce',  icon:'穿', color:'#a5d8ff', name:'穿透', weight:14, desc:'穿透前 3 只怪物' },
+  { id:'magnet',  icon:'磁', color:'#748ffc', name:'磁吸', weight:18, desc:'本发吸附怪物' },
+  { id:'crit',    icon:'暴', color:'#ffd43b', name:'暴击', weight:22, desc:'暴击率 +25%，暴击 150% 伤害' },
+  { id:'charge',  icon:'充', color:'#ffe066', name:'充能', weight:5, desc:'碰撞动能获取翻倍' },
+  { id:'release', icon:'放', color:'#ff4dd8', name:'释放', weight:5, desc:'碰撞 5% 自动触发技能不扣能' },
 ];
 const AFFIX_BY_ID = {};
 AFFIX_TYPES.forEach(a => { AFFIX_BY_ID[a.id] = a; });
+
+/* ---------- 动能主动技能（Gemini 系统） ---------- */
+const SKILLS = [
+  { id:'magnetStorm', icon:'磁', color:'#748ffc', name:'磁力风暴', cost:40, price:0,
+    desc:'3 秒牵引掉落，微牵引怪物', awaken:'牵引怪物更强，掉落直达英雄' },
+  { id:'timeLag', icon:'滞', color:'#66d9e8', name:'时滞准星', cost:30, price:260,
+    desc:'弹珠减速 90% 持续 2.5 秒，点按二次瞄准', awaken:'时滞首击伤害 +100%' },
+  { id:'phantom', icon:'幻', color:'#e599f7', name:'幻影分身', cost:60, price:380,
+    desc:'分裂 2 子弹珠（50% 伤，碰撞 3 次消失）', awaken:'分身不消失至回合结束' },
+  { id:'shockwave', icon:'震', color:'#ff922b', name:'震荡波', cost:50, price:340,
+    desc:'中心冲击波 50 伤并击退', awaken:'击退撞墙额外 30 伤' },
+  { id:'overload', icon:'极', color:'#ffd43b', name:'极速过载', cost:70, price:420,
+    desc:'体积 -30% 速度 +50%，下 5 次碰撞伤害翻倍', awaken:'翻倍碰撞增至 8 次' },
+  { id:'freeze', icon:'冰', color:'#a5d8ff', name:'冰封禁锢', cost:45, price:320,
+    desc:'下次撞击冻结目标及周围怪物 2 秒', awaken:'冻结 3 秒并碎冰 20 伤' },
+  { id:'thorn', icon:'荆', color:'#69db7c', name:'荆棘护盾', cost:55, price:360,
+    desc:'尖刺环额外 30 伤持续 4 秒，碰撞不减速', awaken:'额外伤害 45 并回 1 血/击杀' },
+  { id:'repair', icon:'修', color:'#63e6be', name:'紧急修补', cost:100, price:450,
+    desc:'耗全部动能，每 10 点回复 1 血', awaken:'溢出治疗转护盾' },
+];
+const SKILL_BY_ID = {};
+SKILLS.forEach(k => { SKILL_BY_ID[k.id] = k; });
 
 /* ---------- 命中随机事件（每发首命中判定，基础 35%，正:中:负 = 50:30:20） ---------- */
 const EVENT_TYPES = [
@@ -398,7 +464,14 @@ const G = {
   turn: 0, kills: 0, totalHits: 0, hitCounter: 0, combo: 0, healThisTurn: 0,
   enemyTimer: 0, enemyPhase: 0, attackers: [],
   relicChoices: [], banner: '', bannerTimer: 0,
-  hitstop: 0, shake: 0, heroFlash: 0, heroHurtAnim: 0, time: 0,
+  hitstop: 0, shake: 0, shakeTimer: 0, shakeDur: 0, shakeAmp: 0,
+  hitstopTimer: 0, hitstopScale: 1, slowmoTimer: 0, slowmoX: 210, slowmoY: 430,
+  invertTimer: 0, comboPitch: 1, comboPop: 0,
+  armedFx: {}, volleyFx: {}, trails: [],
+  energy: 0, skillCasts: 0, freeNextSkill: false, skillFlash: 0, skillMsg: '',
+  magnetStormTimer: 0, timeLagTimer: 0, timeLagFirstHit: false,
+  thornTimer: 0, freezeArmed: false, tempAffixes: [], skillSlot2: false,
+  heroFlash: 0, heroHurtAnim: 0, time: 0,
   startAt: 0, elapsed: 0, confirmAbandon: false, lastFloorReached: 1,
   best: store.get('md-best', { bestFloor: 0, wins: 0, dailyDone: '' }),
   bossKills: 0, score: 0, settled: '',
@@ -461,7 +534,8 @@ function saveRun() {
     inventory: { ...G.shop.inventory }, runShards: G.runShards,
     stacks: { ...G.stacks }, slowArmed: G.slowArmed,
     advanceShield: G.advanceShield, nextTwinCores: G.nextTwinCores,
-    armedCharge: G.armedCharge, armedBounces: G.armedBounces,
+    armedCharge: G.armedCharge, armedBounces: G.armedBounces, armedFx: { ...G.armedFx },
+    energy: G.energy, skillCasts: G.skillCasts, freeNextSkill: G.freeNextSkill, skillSlot2: G.skillSlot2,
     killsSinceDrop: G.killsSinceDrop,
     eventCooldownUntilTurn: G.eventCooldownUntilTurn,
     eventMissStreak: G.eventMissStreak,
@@ -620,6 +694,10 @@ function normalizeSave(raw) {
       nextTwinCores: saveInt(raw.nextTwinCores, 0, 3, 0),
       armedCharge: clamp(saveNum(raw.armedCharge, 0), 0, 8),
       armedBounces: saveInt(raw.armedBounces, 0, 30, 0),
+      armedFx: Object.fromEntries(NEW_FX_IDS.filter(id => raw.armedFx && raw.armedFx[id]).map(id => [id, true])),
+      energy: clamp(saveNum(raw.energy, 30), 0, 150),
+      skillCasts: saveInt(raw.skillCasts, 0, 100000, 0),
+      freeNextSkill: !!raw.freeNextSkill, skillSlot2: !!raw.skillSlot2,
       killsSinceDrop: saveInt(raw.killsSinceDrop, 0, 12, 0),
       eventCooldownUntilTurn: saveInt(raw.eventCooldownUntilTurn, 0, 1000000, 0),
       eventMissStreak: saveInt(raw.eventMissStreak, 0, 3, 0),
@@ -693,6 +771,10 @@ function continueRun() {
   G.nextTwinCores = snap.nextTwinCores;
   G.armedCharge = snap.armedCharge;
   G.armedBounces = snap.armedBounces;
+  G.armedFx = { ...(snap.armedFx || {}) }; G.volleyFx = {}; G.trails = [];
+  G.energy = snap.energy != null ? snap.energy : 30;
+  G.skillCasts = snap.skillCasts || 0;
+  G.freeNextSkill = !!snap.freeNextSkill; G.skillSlot2 = !!snap.skillSlot2;
   G.volleyCharge = 0; G.volleyBounces = 0;
   G.killsSinceDrop = snap.killsSinceDrop;
   G.eventCooldownUntilTurn = snap.eventCooldownUntilTurn;
@@ -894,8 +976,8 @@ function useInventoryItem(id) {
     const target = densestMonster();
     const x = target.x, y = target.y;
     G.rings.push({ x, y, r: 12, maxR: 90, life: 0.32, color: '#ff922b' });
-    G.shake = Math.max(G.shake, 7);
-    G.hitstop = Math.max(G.hitstop, 0.05);
+    addShake(8, 0.3);
+    setHitstop(0.02, 0.08);
     SFX.boom();
     addFloater(x, y - 34, '背包爆弹!', '#ff922b', 19);
     const dmg = stats().dmg * 1.6;
@@ -941,6 +1023,8 @@ function useInventoryItem(id) {
   } else if (id === 'clover') {
     G.stacks.clover = Math.min(3, G.stacks.clover + 1);
     addFloater(HERO.x, HERO.y - 46, '幸运草 ×' + G.stacks.clover + ' 正向事件↑', '#51cf66', 15);
+  } else if (NEW_FX_IDS.indexOf(id) >= 0) {
+    activateFx(id);
   } else if (id === 'heal') {
     const heal = Math.min(10, G.maxHp - G.hp);
     G.hp += heal;
@@ -983,6 +1067,7 @@ function startRun(mode, seedOverride) {
   G.runCoins = 0; G.settlementCoins = 0; G.dailyRewardCoins = 0; G.rewardGranted = false;
   G.shopConfirm = null; G.shopMessage = ''; G.bagMessage = '';
   G.armedCharge = 0; G.armedBounces = 0; G.volleyCharge = 0; G.volleyBounces = 0;
+  G.armedFx = {}; G.volleyFx = {}; G.trails = []; G.comboPitch = 1;
   G.floor = 1;
   G.hp = G.maxHp = 40 + (permActive() ? permLevel('life') * 4 : 0);
   G.shield = 0;
@@ -997,6 +1082,10 @@ function startRun(mode, seedOverride) {
   G.eventMissStreak = 0;
   G.stacks = { magnet: 0, frenzy: 0, splitHead: 0, clover: 0 };
   G.slowArmed = 0; G.blackholes = [];
+  G.energy = G.relics.endlessPower ? energyMax() : 30;
+  G.skillCasts = 0; G.freeNextSkill = false; G.skillSlot2 = false;
+  G.magnetStormTimer = 0; G.timeLagTimer = 0; G.thornTimer = 0;
+  G.freezeArmed = false; G.tempAffixes = [];
   G.shard = null; G.runShards = 0; G.shardNotice = null;
   setupFloor(1);
   G.state = 'aim';
@@ -1013,6 +1102,9 @@ function setupFloor(f) {
   G.lastFloorReached = Math.max(G.lastFloorReached, f);
   G.balls = []; G.launchQueue = []; G.particles = []; G.floaters = []; G.bolts = []; G.rings = [];
   G.drops = []; G.volleyFirstHitDone = false; G.luckyPegHits = 0;
+  G.volleyFx = {}; G.trails = []; G.comboPitch = 1;
+  if (f >= 3) G.skillSlot2 = true; // 关卡奖励解锁第二槽
+  if (G.relics.endlessPower) G.energy = energyMax(); // 无尽动力每关补满
   G.aim = null; G.combo = 0;
   G.stacks.frenzy = 0; G.slowArmed = 0; G.blackholes = []; G.shard = null;
   const st = stats();
@@ -1143,6 +1235,165 @@ function bankShards() {
   return banked;
 }
 
+/* ---------- 动能主动技能逻辑 ---------- */
+function energyMax() { return G.relics.storageBattery ? 150 : 100; }
+function skillSlotsUnlocked() {
+  return (G.relics.masterGlove || G.skillSlot2 || G.floor >= 3) ? 2 : 1;
+}
+function gainEnergy(n, b) {
+  if (b && b.affixes && b.affixes.indexOf('charge') >= 0) n *= 2; // 充能词缀翻倍
+  G.energy = clamp(G.energy + n, 0, energyMax());
+}
+function skillLevel(id) {
+  const o = G.shop.skills.owned[id];
+  return o ? o.lv : 0;
+}
+function skillCost(id) {
+  const def = SKILL_BY_ID[id], o = G.shop.skills.owned[id];
+  if (!def || !o) return null;
+  if (id === 'repair') return Math.max(10, G.energy);
+  let cost = def.cost;
+  if (o.lv >= 2 && o.branch === 'cost') cost = Math.round(cost * 0.8);
+  return cost;
+}
+function skillPower(id) {
+  const o = G.shop.skills.owned[id];
+  return o && o.lv >= 2 && o.branch === 'power' ? 1.3 : 1;
+}
+function buySkill(id) {
+  const def = SKILL_BY_ID[id];
+  if (!def || G.shop.skills.owned[id]) return false;
+  if (G.shop.coins < def.price) {
+    G.shopMessage = '金币不足，还差 ' + (def.price - G.shop.coins);
+    G.shopMessageTimer = 2.2; SFX.eventBad(); return false;
+  }
+  G.shop.coins -= def.price; G.shop.lifetimeSpent += def.price;
+  G.shop.skills.owned[id] = { lv: 1, branch: '' };
+  saveShop();
+  G.shopMessage = '已习得技能「' + def.name + '」，点装备放入技能槽';
+  G.shopMessageTimer = 2.6;
+  return true;
+}
+function equipSkill(id, slot) {
+  if (!G.shop.skills.owned[id]) return false;
+  if (slot === 1 && skillSlotsUnlocked() < 2) {
+    G.shopMessage = '第二槽未解锁（大师手套或到达第 3 层）';
+    G.shopMessageTimer = 2.2; return false;
+  }
+  const eq = G.shop.skills.equipped;
+  const other = eq.indexOf(id);
+  if (other >= 0 && other !== slot) eq[other] = eq[slot];
+  eq[slot] = id;
+  saveShop();
+  G.shopMessage = '「' + SKILL_BY_ID[id].name + '」已装备到槽位 ' + (slot + 1);
+  G.shopMessageTimer = 2.2;
+  return true;
+}
+function upgradeSkill(id, branch) {
+  const o = G.shop.skills.owned[id];
+  if (!o || o.lv >= 3) return false;
+  if (o.lv === 1 && branch !== 'cost' && branch !== 'power') return false;
+  const price = o.lv === 1 ? 220 : 380;
+  if (G.shop.coins < price) {
+    G.shopMessage = '升级需 ' + price + ' 金币，余额不足';
+    G.shopMessageTimer = 2.2; SFX.eventBad(); return false;
+  }
+  G.shop.coins -= price; G.shop.lifetimeSpent += price;
+  if (o.lv === 1) o.branch = branch;
+  o.lv++;
+  saveShop();
+  G.shopMessage = '「' + SKILL_BY_ID[id].name + '」升至 Lv.' + o.lv +
+    (o.lv === 3 ? ' 觉醒：' + SKILL_BY_ID[id].awaken
+      : o.branch === 'cost' ? '（消耗 -20%）' : '（数值 +30%）');
+  G.shopMessageTimer = 3;
+  return true;
+}
+function castSkill(slot, free) {
+  const id = G.shop.skills.equipped[slot];
+  if (!id || !G.runActive) return false;
+  if (slot === 1 && skillSlotsUnlocked() < 2) return false;
+  const def = SKILL_BY_ID[id], o = G.shop.skills.owned[id];
+  const cost = free || G.freeNextSkill ? 0 : skillCost(id);
+  if (id === 'repair' && G.energy < 10 && !free) {
+    G.skillFlash = 0.5; G.skillMsg = '动能不足（修补至少 10）'; SFX.eventBad(); return false;
+  }
+  if (G.energy < cost) {
+    G.skillFlash = 0.5;
+    G.skillMsg = '动能不足：' + def.name + ' 需 ' + cost + '，当前 ' + Math.floor(G.energy);
+    SFX.eventBad(); return false;
+  }
+  if (G.freeNextSkill && !free) G.freeNextSkill = false;
+  G.energy -= cost;
+  G.skillCasts++;
+  if (G.relics.wornGear && G.skillCasts % 3 === 0) {
+    G.freeNextSkill = true;
+    addFloater(HERO.x, HERO.y - 96, '磨损齿轮：下一次技能免费!', '#ced4da', 14);
+  }
+  if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(35);
+  const pw = skillPower(id), lv = o.lv;
+  addFloater(HERO.x, HERO.y - 70, def.icon + ' ' + def.name + '!', def.color, 19);
+  burst(HERO.x, HERO.y - 24, def.color, 20, 190);
+  SFX.eventGood(); SFX.thump();
+  if (id === 'magnetStorm') {
+    G.magnetStormTimer = 3 * pw;
+  } else if (id === 'timeLag') {
+    G.timeLagTimer = 2.5 * pw;
+    G.timeLagFirstHit = lv >= 3;
+    G.skillMsg = '时滞中：点按任意位置二次瞄准';
+  } else if (id === 'phantom') {
+    const mains = G.balls.filter(b => !b.dead && b.crystalLeft == null);
+    const src = mains.length ? mains : [{ x: ORIGIN.x, y: ORIGIN.y, vx: 0, vy: 620, r: 11, charge: 0 }];
+    for (const b of src) for (const off of [-0.65, 0.65])
+      spawnBall(Math.atan2(b.vy, b.vx) + off, { x: b.x, y: b.y,
+        speed: Math.max(420, Math.hypot(b.vx, b.vy)), r: Math.max(7, b.r - 3),
+        dmgMul: 0.5 * pw, charge: b.charge || 0, splitsLeft: 0,
+        crystalLeft: lv >= 3 ? null : 3 });
+  } else if (id === 'shockwave') {
+    const cx = W / 2, cy = 430, radius = 160 * pw;
+    G.rings.push({ x: cx, y: cy, r: 16, maxR: radius, life: 0.4, color: '#ff922b' });
+    addShake(8, 0.3); SFX.boom();
+    for (const m of G.monsters.slice()) {
+      if (m.dead || dist2(cx, cy, m.x, m.y) > radius * radius) continue;
+      const dx = m.x - cx, dy = m.y - cy, d = Math.hypot(dx, dy) || 1;
+      m.x = clamp(m.x + dx / d * 34, 34, W - 34);
+      m.y = clamp(m.y + Math.abs(dy / d) * 34, 90, H - 60); // 击退向下，不推过防线
+      m.baseX = m.x;
+      const wallHit = m.x <= 36 || m.x >= W - 36;
+      damageMonster(m, 50 * pw + (lv >= 3 && wallHit ? 30 : 0), { noCrit: true });
+    }
+    G.trails = []; // 冲击波摧毁场上子弹/光迹
+  } else if (id === 'overload') {
+    for (const b of G.balls) {
+      b.baseR *= 0.7; b.r = b.baseR;
+      b.vx *= 1.5; b.vy *= 1.5;
+      b.overloadHits = lv >= 3 ? 8 : Math.round(5 * pw);
+    }
+    if (!G.balls.length) G.overloadNext = lv >= 3 ? 8 : Math.round(5 * pw);
+  } else if (id === 'freeze') {
+    G.freezeArmed = true;
+    G.skillMsg = '冰封已蓄势：下次撞击冻结目标及周围';
+  } else if (id === 'thorn') {
+    G.thornTimer = 4 * pw;
+  } else if (id === 'repair') {
+    const spent = cost || G.energy;
+    if (free) G.energy = 0;
+    let heal = Math.floor(spent / 10 * pw);
+    const real = Math.min(heal, G.maxHp - G.hp);
+    G.hp += real;
+    if (lv >= 3 && heal > real) G.shield += heal - real;
+    addFloater(HERO.x, HERO.y - 96, '紧急修补 +' + real + ' 血', '#63e6be', 17);
+    burst(HERO.x, HERO.y, '#63e6be', 22, 170);
+  }
+  // 不稳定药剂：释放后随机球词缀 5 秒
+  if (G.relics.unstablePotion && G.balls.length) {
+    const b = G.balls[0];
+    const affix = rollAffix(subRng(G.seed, G.floor, G.turn, 'potion', G.skillCasts), b.affixes);
+    if (affix && grantAffix(b, affix, '药剂·'))
+      G.tempAffixes.push({ ballId: b.id, affix, ttl: 5 });
+  }
+  return true;
+}
+
 /* ---------- 发射与物理 ---------- */
 function launch(angle) {
   const st = stats();
@@ -1153,6 +1404,8 @@ function launch(angle) {
   G.volleyPegAffixGranted = false;
   G.volleyCharge = G.armedCharge; G.volleyBounces = G.armedBounces;
   G.armedCharge = 0; G.armedBounces = 0;
+  G.volleyFx = { ...G.armedFx }; G.armedFx = {};
+  G.comboPitch = 1;
   G.launchQueue = [];
   for (let i = 0; i < st.balls; i++) {
     const spread = st.balls > 1 ? (i - (st.balls - 1) / 2) * 0.035 : 0;
@@ -1207,6 +1460,9 @@ function spawnBall(angle, opts) {
     affixes: [], pierceLeft: 0, explodeCd: 0, splitAffixUsed: false,
     pegAffixGranted: false, extraBounces: 0, canPegAffix: !!opts.canPegAffix,
     age: 0, slowTime: 0, trail: [], lastHit: {}, dead: false,
+    baseR: opts.r || st.radius, bounceCount: 0, wallHits: 0,
+    crystalLeft: opts.crystalLeft != null ? opts.crystalLeft : null,
+    crystalSplitDone: false, trailTimer: 0, overloadHits: 0,
   };
   G.balls.push(b);
   return b;
@@ -1229,7 +1485,8 @@ function damageMonster(m, rawDmg, opts) {
   addFloater(m.x + (Math.random() * 16 - 8), m.y - m.r - 6,
     crit ? dmg + ' 暴击!' : String(dmg), crit ? '#ffd43b' : '#ffffff', crit ? 21 : 16);
   burst(m.x, m.y, crit ? '#ffd43b' : '#e8e6df', crit ? 10 : 5, 130);
-  if (crit) { G.hitstop = Math.max(G.hitstop, 0.045); G.shake = Math.max(G.shake, 3); SFX.crit(); }
+  if (crit) { setHitstop(0.02, 0.08); addShake(3, 0.12); SFX.crit(); SFX.thump(); }
+  else if (opts.ballHit && m.hp > 0) { setHitstop(0.05, 0.03); addShake(2, 0.1); }
   // Boss 每掉 25% 血必掉一件道具
   if (m.type === 'boss' && m.hp > 0) {
     while (m.bossDropStage < 3 && m.hp <= m.maxHp * (0.75 - 0.25 * m.bossDropStage)) {
@@ -1242,13 +1499,21 @@ function damageMonster(m, rawDmg, opts) {
 function killMonster(m) {
   m.dead = true;
   G.kills++;
+  gainEnergy(5); // 动能：击杀 +5
+  if (G.thornTimer > 0 && skillLevel('thorn') >= 3 && G.hp < G.maxHp) G.hp += 1;
   if (m.type === 'boss') G.bossKills++;
   burst(m.x, m.y, m.type === 'slime' ? '#57cc5e' : m.type === 'bat' ? '#9775fa'
     : m.type === 'boss' ? '#ff6b6b' : '#e8e6df', m.type === 'boss' ? 46 : 20, 210);
   addFloater(m.x, m.y - 10, '击杀!', '#69db7c', 17);
-  G.hitstop = Math.max(G.hitstop, m.type === 'boss' ? 0.14 : 0.06);
-  G.shake = Math.max(G.shake, m.type === 'boss' ? 9 : 4.5);
-  SFX.kill();
+  setHitstop(0.02, 0.08);
+  addShake(m.type === 'boss' ? 8 : 4.5, m.type === 'boss' ? 0.3 : 0.16);
+  SFX.kill(); SFX.thump();
+  // 清屏慢镜：最后一怪击杀 2 秒 TimeScale 0.2 + 镜头拉近 + 色彩反转 0.5 秒
+  if (G.state === 'flying' && aliveMonsters().length === 0) {
+    G.slowmoTimer = 2; G.slowmoX = m.x; G.slowmoY = m.y;
+    G.invertTimer = REDUCED_MOTION ? 0 : 0.5;
+    addFloater(m.x, m.y - 44, '清屏!', '#ffd43b', 24);
+  }
   // 金币：击杀即时入账并持久保存；金额由子种子决定，每日局可复现。
   const coinRoll = subRng(G.seed, G.floor, G.turn, m.id, 'coin')();
   const coinAmount = m.type === 'boss'
@@ -1292,6 +1557,130 @@ function burst(x, y, color, n, speed) {
 function addFloater(x, y, text, color, size) {
   G.floaters.push({ x, y, text, color, size: size || 16, life: 0.9 });
 }
+/* Gemini 打击感：分级顿帧/震屏/碎片喷射/Combo 音调 */
+function setHitstop(scale, dur) {
+  if (dur >= G.hitstopTimer) { G.hitstopTimer = dur; G.hitstopScale = scale; }
+}
+function addShake(px, dur) {
+  if (px >= G.shakeAmp * clamp(G.shakeTimer / Math.max(0.01, G.shakeDur), 0, 1)) {
+    G.shakeAmp = px; G.shakeDur = dur; G.shakeTimer = dur;
+  }
+  G.shake = Math.max(G.shake, px);
+}
+function sprayShards(x, y, nx, ny, color) {
+  const base = Math.atan2(-ny, -nx);
+  const n = REDUCED_MOTION ? 4 : 9;
+  for (let i = 0; i < n; i++) {
+    const a = base + (Math.random() - 0.5) * 1.1;
+    const sp = 160 + Math.random() * 220;
+    addParticle({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      life: 0.4, maxLife: 0.4, color: color || '#4dd8ff',
+      size: 2 + Math.random() * 3, shard: true });
+  }
+}
+function registerCollision(b) {
+  G.comboPitch = Math.min(1.5, G.comboPitch + 0.05);
+  G.comboPop = 1;
+  gainEnergy(1, b); // 动能：碰撞 +1（充能词缀翻倍）
+  // 释放词缀：碰撞 5% 自动触发已装备技能不扣能
+  if (b && b.affixes && b.affixes.indexOf('release') >= 0 && G.state === 'flying' &&
+      subRng(G.seed, G.floor, G.turn, 'release', G.totalHits, b.id)() < 0.05) {
+    const slot = G.shop.skills.equipped[1] && skillSlotsUnlocked() >= 2 ? 1 : 0;
+    addFloater(b.x, b.y - 24, '释放词缀·自动技能!', '#ff4dd8', 14);
+    castSkill(slot, true);
+  }
+}
+const NEW_FX_IDS = ['chainBolt', 'gravHole', 'neonTrail', 'splitCrystal', 'phaseShift'];
+function activateFx(id) {
+  const def = DROP_BY_ID[id];
+  const target = G.state === 'flying' ? G.volleyFx : G.armedFx;
+  const already = !!target[id];
+  target[id] = true;
+  addFloater(HERO.x, HERO.y - 52,
+    def.name + (already ? '（已激活）' : G.state === 'flying' ? ' 本发生效!' : ' 下发生效'),
+    def.color, 16);
+  burst(HERO.x, HERO.y - 20, def.color, 14, 150);
+  if (id === 'neonTrail')
+    addFloater(HERO.x, HERO.y - 74, '极速重击：动能(速度+蓄力)越大体积/伤害越高', '#ff4dd8', 13);
+  if (id === 'chainBolt')
+    addFloater(HERO.x, HERO.y - 74, '雷火联动：带爆炸词缀时闪电引爆等离子', '#ffe066', 13);
+}
+function triggerGravityHole() {
+  if (G.volleyFx.gravHoleDone) return;
+  G.volleyFx.gravHoleDone = true;
+  G.blackholes.push({ x: W / 2, y: 430, ttl: 2, kind: 'gravity' });
+  addFloater(W / 2, 372, '重力黑洞! 全屏拉怪', '#b197fc', 18);
+  ringBurst(W / 2, 430, '#b197fc');
+  SFX.boom();
+}
+function maybeChainBolt(b, m, initialDmg) {
+  if (!G.volleyFx.chainBolt || m.dead && false) return;
+  const roll = subRng(G.seed, G.floor, G.turn, m.id, 'chain-bolt', G.totalHits)();
+  if (roll >= 0.15) return;
+  const targets = aliveMonsters().filter(x => x !== m)
+    .sort((a, c) => dist2(m.x, m.y, a.x, a.y) - dist2(m.x, m.y, c.x, c.y))
+    .slice(0, 3);
+  for (const t of targets) {
+    G.bolts.push({ x1: m.x, y1: m.y, x2: t.x, y2: t.y, life: 0.22 });
+    damageMonster(t, initialDmg * 0.2, { noCrit: true });
+  }
+  if (targets.length) { SFX.zap(); addFloater(m.x, m.y - m.r - 24, '连锁闪电!', '#ffe066', 15); }
+  // 雷火联动：闪电 + 爆炸词缀 → 半径 80 等离子爆炸（链伤 1.5 倍）
+  if (b.affixes.indexOf('explode') >= 0) {
+    G.rings.push({ x: m.x, y: m.y, r: 12, maxR: 80, life: 0.32, color: '#ff922b' });
+    addShake(8, 0.3); SFX.boom();
+    addFloater(m.x, m.y - m.r - 44, '雷火联动·等离子爆炸!', '#ff922b', 16);
+    for (const other of G.monsters.slice())
+      if (!other.dead && dist2(m.x, m.y, other.x, other.y) <= 80 * 80)
+        damageMonster(other, initialDmg * 0.2 * 1.5, { noCrit: true });
+  }
+}
+function maybeSplitCrystal(b) {
+  if (!G.volleyFx.splitCrystal || b.crystalSplitDone || b.crystalLeft != null) return;
+  if (b.bounceCount <= 6) return;
+  b.crystalSplitDone = true;
+  const baseAng = Math.atan2(b.vy, b.vx);
+  const sp = Math.max(380, Math.hypot(b.vx, b.vy));
+  for (const off of [-0.7, 0.7])
+    spawnBall(baseAng + off, { x: b.x, y: b.y, speed: sp, r: 7,
+      dmgMul: 0.3, charge: 0, splitsLeft: 0, crystalLeft: 3 });
+  burst(b.x, b.y, '#66d9e8', 16, 170);
+  addFloater(b.x, b.y - 20, '分裂晶体!', '#66d9e8', 15);
+}
+function crystalCollide(b) {
+  if (b.crystalLeft == null) return;
+  b.crystalLeft--;
+  if (b.crystalLeft <= 0) { b.dead = true; burst(b.x, b.y, '#66d9e8', 10, 130); }
+}
+function toggleShelfLock(id) {
+  const shelf = G.shop.shelf;
+  const i = shelf.locked.indexOf(id);
+  if (i >= 0) shelf.locked.splice(i, 1); else shelf.locked.push(id);
+  saveShop();
+  G.shopMessage = (i >= 0 ? '已解锁 ' : '已锁定 ') + SHOP_ITEM_BY_ID[id].name +
+    '（刷新货架时锁定物品不换走）';
+  G.shopMessageTimer = 2.2;
+}
+function refreshShelf() {
+  const shelf = G.shop.shelf;
+  if (G.shop.coins < 10) {
+    G.shopMessage = '刷新货架需 10 金币，余额不足'; G.shopMessageTimer = 2.2;
+    SFX.eventBad(); return false;
+  }
+  G.shop.coins -= 10; G.shop.lifetimeSpent += 10;
+  shelf.refreshes++;
+  const rng = subRng(G.mode === 'daily' ? G.seed : todaySeed(),
+    shelf.refreshes, 'shop-shelf');
+  const pool = SHOP_ITEMS.map(i => i.id).filter(id => shelf.ids.indexOf(id) < 0);
+  shelf.ids = shelf.ids.map(id => {
+    if (shelf.locked.indexOf(id) >= 0 || !pool.length) return id;
+    return pool.splice(Math.floor(rng() * pool.length), 1)[0];
+  });
+  saveShop();
+  G.shopMessage = '货架已刷新（锁定 ' + shelf.locked.length + ' 件保留）';
+  G.shopMessageTimer = 2.2;
+  return true;
+}
 
 /* ---------- 掉落道具：生成与拾取 ---------- */
 function spawnDrop(x, y, source, monster, stage) {
@@ -1320,8 +1709,8 @@ function pickupDrop(drop, b) {
   SFX.pickup();
   if (drop.type === 'bomb') {
     G.rings.push({ x: drop.x, y: drop.y, r: 12, maxR: 90, life: 0.32, color: '#ff922b' });
-    G.shake = Math.max(G.shake, 6);
-    G.hitstop = Math.max(G.hitstop, 0.05);
+    addShake(8, 0.3);
+    setHitstop(0.02, 0.08);
     SFX.boom();
     addFloater(drop.x, drop.y - 26, '爆弹!', '#ff922b', 19);
     const dmg = stats().dmg * 1.2;
@@ -1362,6 +1751,8 @@ function pickupDrop(drop, b) {
   } else if (drop.type === 'clover') {
     G.stacks.clover = Math.min(3, G.stacks.clover + 1);
     addFloater(drop.x, drop.y - 26, '幸运草 ×' + G.stacks.clover + ' 正向事件↑', '#51cf66', 15);
+  } else if (NEW_FX_IDS.indexOf(drop.type) >= 0) {
+    activateFx(drop.type);
   }
 }
 
@@ -1386,7 +1777,7 @@ function rollHitEvent(b, m) {
   G.eventBanner = ev.name + ' ' + ev.desc;
   G.eventBannerColor = ev.color;
   G.eventBannerTimer = 1.25;
-  G.hitstop = Math.max(G.hitstop, 0.15);
+  setHitstop(0.05, 0.1);
   if (ev.kind === 'good') SFX.eventGood();
   else if (ev.kind === 'bad') SFX.eventBad();
   else SFX.eventFun(); // neutral 趣味演出
@@ -1471,6 +1862,16 @@ function stepBall(b, dt) {
   }
   const speed = Math.hypot(b.vx, b.vy);
   if (speed > 920) { b.vx *= 920 / speed; b.vy *= 920 / speed; }
+  // 霓虹残影 + 极速重击：动能(速度+蓄力)越大体积 +20%~50%
+  if (G.volleyFx.neonTrail && b.crystalLeft == null) {
+    const f = clamp((speed - 300) / 620 + b.charge / 25, 0, 1);
+    b.r = b.baseR * (1.2 + 0.3 * f);
+    b.trailTimer -= dt;
+    if (b.trailTimer <= 0) {
+      b.trailTimer = 0.07;
+      if (G.trails.length < 90) G.trails.push({ x: b.x, y: b.y, ttl: 3, tick: 0 });
+    }
+  }
   b.x += b.vx * dt;
   b.y += b.vy * dt;
 
@@ -1481,7 +1882,13 @@ function stepBall(b, dt) {
   if (b.y < 12 + b.r) { b.y = 12 + b.r; b.vy = Math.abs(b.vy) * 0.9; wallHit = true; }
   if (wallHit) {
     b.vx *= st.speedBoost; b.vy *= st.speedBoost;
+    b.bounceCount++; b.wallHits++;
+    registerCollision(b); addShake(1, 0.05);
+    sprayShards(b.x, b.y, b.vx > 0 ? -1 : 1, 0, '#4dd8ff');
     SFX.wall();
+    if (G.volleyFx.gravHole && b.wallHits >= 5) triggerGravityHole();
+    maybeSplitCrystal(b); crystalCollide(b);
+    if (b.dead) return;
     if (b.splitsLeft > 0) {
       b.splitsLeft--;
       const baseAng = Math.atan2(b.vy, b.vx);
@@ -1539,8 +1946,11 @@ function stepBall(b, dt) {
           const chargeCap = gain > 1 ? 6 : 5;   // 符文钉蓄力上限 5，幸运钉可冲到 6
           if (b.charge < chargeCap) b.charge = Math.min(chargeCap, b.charge + gain);
           p.flash = 0.18;
-          G.combo++;
+          G.combo++; b.bounceCount++;
+          registerCollision(b);
+          sprayShards(p.x, p.y, -nx, -ny, '#ffd43b');
           SFX.peg(G.combo);
+          maybeSplitCrystal(b); crystalCollide(b);
           burst(p.x, p.y, '#ffd43b', 4, 90);
           // 符文钉蓄满（蓄力达到 5）必赋 1 个词缀：每发至多 1 次，只给主球
           if (b.charge >= 5 && b.canPegAffix && !b.pegAffixGranted && !G.volleyPegAffixGranted) {
@@ -1563,7 +1973,8 @@ function stepBall(b, dt) {
     if (d2 < rr * rr && d2 > 0.01) {
       const d = Math.sqrt(d2), nx = (b.x - m.x) / d, ny = (b.y - m.y) / d;
       const dot = b.vx * nx + b.vy * ny;
-      const piercing = b.affixes.indexOf('pierce') >= 0 && b.pierceLeft > 0;
+      const phasePierce = !!G.volleyFx.phaseShift;
+      const piercing = phasePierce || (b.affixes.indexOf('pierce') >= 0 && b.pierceLeft > 0);
       if (!piercing) {
         b.x = m.x + nx * rr; b.y = m.y + ny * rr;
         if (dot < 0) {
@@ -1576,18 +1987,54 @@ function stepBall(b, dt) {
       const hitCd = piercing ? 0.35 : 0.14;
       if ((piercing || dot < 0) && (!b.lastHit[m.id] || G.time - b.lastHit[m.id] > hitCd)) {
         b.lastHit[m.id] = G.time;
-        if (piercing) b.pierceLeft--;
+        if (piercing && !phasePierce) b.pierceLeft--;
         G.combo++; G.totalHits++; G.hitCounter++;
+        b.bounceCount++; registerCollision(b);
+        sprayShards(m.x + nx * m.r * 0.6, m.y + ny * m.r * 0.6, nx, ny,
+          G.volleyFx.neonTrail ? '#ff4dd8' : '#4dd8ff');
         SFX.ping(G.combo);
         // 每发首命中随机事件
         const ev = rollHitEvent(b, m);
         applyEventPre(ev, b, m);
         const critAffix = b.affixes.indexOf('crit') >= 0;
-        damageMonster(m, ballDamage(b), {
-          kx: -nx * 7, ky: -ny * 5,
+        let hitDmg = ballDamage(b);
+        if (b.overloadHits > 0) { hitDmg *= 2; b.overloadHits--; }
+        if (G.timeLagFirstHit) { hitDmg *= 2; G.timeLagFirstHit = false;
+          addFloater(m.x, m.y - m.r - 30, '时滞首击 +100%!', '#66d9e8', 15); }
+        if (phasePierce) hitDmg *= 1.5;
+        if (G.volleyFx.neonTrail && b.crystalLeft == null) {
+          const sf = clamp((Math.hypot(b.vx, b.vy) - 300) / 620 + b.charge / 25, 0, 1);
+          hitDmg *= 1.2 + 0.3 * sf; // 极速重击伤害线性提升
+        }
+        damageMonster(m, hitDmg, {
+          kx: -nx * 7, ky: -ny * 5, ballHit: true,
           critBonus: critAffix ? 0.25 : 0,
           critMul: critAffix ? 1.5 : 2,
         });
+        maybeChainBolt(b, m, hitDmg);
+        // 荆棘护盾：额外伤害且碰撞不减速
+        if (G.thornTimer > 0 && !m.dead) {
+          damageMonster(m, (skillLevel('thorn') >= 3 ? 45 : 30) * skillPower('thorn'),
+            { noCrit: true });
+          ensureSpeed(b, 460);
+          ringBurst(b.x, b.y, '#69db7c');
+        }
+        // 冰封禁锢：下次撞击冻结目标及周围
+        if (G.freezeArmed) {
+          G.freezeArmed = false;
+          const dur = skillLevel('freeze') >= 3 ? 3 : 2 * skillPower('freeze');
+          const near = aliveMonsters()
+            .sort((a, c) => dist2(m.x, m.y, a.x, a.y) - dist2(m.x, m.y, c.x, c.y))
+            .slice(0, 3);
+          for (const t of near) {
+            t.frozenTimer = dur;
+            ringBurst(t.x, t.y, '#a5d8ff');
+            if (skillLevel('freeze') >= 3) damageMonster(t, 20, { noCrit: true });
+          }
+          addFloater(m.x, m.y - m.r - 30, '冰封禁锢!', '#a5d8ff', 16);
+          SFX.zap();
+        }
+        maybeSplitCrystal(b); crystalCollide(b);
         applyEventPost(ev, b, m);
         // 分裂词缀：首次命中分裂小球
         if (b.affixes.indexOf('split') >= 0 && !b.splitAffixUsed) {
@@ -1628,7 +2075,10 @@ function stepBall(b, dt) {
   // 防卡死
   const sp2 = Math.hypot(b.vx, b.vy);
   if (sp2 < 130) { b.slowTime += dt; } else b.slowTime = 0;
-  if (b.slowTime > 0.55) { b.vy += 260; b.vx += (Math.random() - 0.5) * 160; b.slowTime = 0; }
+  if (b.slowTime > 0.55) {
+    if (G.volleyFx.gravHole) triggerGravityHole(); // 弹珠近静止触发
+    b.vy += 260; b.vx += (Math.random() - 0.5) * 160; b.slowTime = 0;
+  }
   if (b.age > 12) { b.dead = true; burst(b.x, b.y, '#adb5bd', 8, 90); }
 }
 function ensureSpeed(b, min) {
@@ -1640,6 +2090,7 @@ function ensureSpeed(b, min) {
 function aliveMonsters() { return G.monsters.filter(m => !m.dead); }
 
 function endVolley() {
+  G.volleyFx = {}; G.comboPitch = 1;
   if (aliveMonsters().length === 0) { floorCleared(); return; }
   // 护盾道具：挡住这一次怪物推进
   if (G.advanceShield > 0) {
@@ -1666,7 +2117,7 @@ function endVolley() {
   for (const m of G.monsters) {
     if (m.dead) continue;
     m.fromY = m.y;
-    m.toY = m.y - m.climb * slowMul;
+    m.toY = m.y - (m.frozenTimer > 0 ? 0 : m.climb * slowMul);
     if (m.type === 'bat') m.baseX = clamp(m.baseX + (G.rng() * 70 - 35), 40, W - 40);
   }
 }
@@ -1715,8 +2166,8 @@ function heroTakeDamage(atk, from) {
     G.hp -= dmg;
     addFloater(HERO.x, HERO.y - 58, '-' + dmg, '#ff6b6b', 22);
   }
-  G.heroFlash = 0.25; G.heroHurtAnim = 1; G.shake = Math.max(G.shake, 7);
-  G.hitstop = Math.max(G.hitstop, 0.07);
+  G.heroFlash = 0.25; G.heroHurtAnim = 1; addShake(7, 0.22);
+  setHitstop(0.02, 0.08);
   burst(HERO.x, HERO.y, '#ff6b6b', 16, 180);
   SFX.hurt();
 }
@@ -1739,12 +2190,19 @@ function floorCleared() {
 }
 function offerRelic() {
   // 三选一遗物
-  const pool = RELICS.slice();
+  const classic = RELICS.slice(0, 10);
+  const uniqueSkill = ['storageBattery', 'endlessPower', 'masterGlove'];
+  const pool = RELICS.filter(r =>
+    !(uniqueSkill.indexOf(r.id) >= 0 && G.relics[r.id]));
   G.relicChoices = [];
-  for (let i = 0; i < 3; i++) {
-    const j = Math.floor(G.rng() * pool.length);
-    G.relicChoices.push(pool.splice(j, 1)[0]);
+  for (let i = 0; i < 2; i++) {
+    const j = Math.floor(G.rng() * classic.length);
+    const pick = classic.splice(j, 1)[0];
+    G.relicChoices.push(pick);
+    pool.splice(pool.indexOf(pick), 1);
   }
+  const thirdPool = G.rng() < 0.75 ? classic : pool;
+  G.relicChoices.push(thirdPool.splice(Math.floor(G.rng() * thirdPool.length), 1)[0]);
   G.state = 'relic';
   saveRun(); // 通关自动存档，退出后回到选遗物
   SFX.relic();
@@ -1849,14 +2307,24 @@ function simulateTrajectory(angle) {
 }
 
 /* ---------- 主更新 ---------- */
-function update(dt) {
+function update(rawDt) {
+  // Gemini 顿帧/慢镜：真实时间计时，战斗时间缩放
+  if (G.hitstopTimer > 0) G.hitstopTimer -= rawDt;
+  if (G.slowmoTimer > 0) G.slowmoTimer -= rawDt;
+  if (G.invertTimer > 0) G.invertTimer -= rawDt;
+  if (G.comboPop > 0) G.comboPop = Math.max(0, G.comboPop - rawDt * 5);
+  if (G.shakeTimer > 0) G.shakeTimer -= rawDt;
+  const timeScale = G.slowmoTimer > 0 ? 0.2
+    : G.hitstopTimer > 0 ? G.hitstopScale : 1;
+  G.timeScale = timeScale;
+  const dt = rawDt * timeScale;
   G.time += dt;
   if (G.shardNotice) return; // 首次拾取弹窗期间暂停战斗
   if (G.bannerTimer > 0) G.bannerTimer -= dt;
   if (G.shopMessageTimer > 0) G.shopMessageTimer -= dt;
   if (G.heroFlash > 0) G.heroFlash -= dt;
   if (G.heroHurtAnim > 0) G.heroHurtAnim = Math.max(0, G.heroHurtAnim - dt * 3);
-  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 26);
+  G.shake = G.shakeTimer > 0 ? G.shakeAmp * clamp(G.shakeTimer / Math.max(0.01, G.shakeDur), 0, 1) : 0;
   for (const m of G.monsters) {
     if (m.flash > 0) m.flash -= dt;
     if (m.squash > 0) m.squash = Math.max(0, m.squash - dt * 6);
@@ -1876,8 +2344,75 @@ function update(dt) {
     return r.life > 0;
   });
   if (G.eventBannerTimer > 0) G.eventBannerTimer -= dt;
+  if (G.skillFlash > 0) G.skillFlash -= rawDt;
+  if (G.magnetStormTimer > 0) G.magnetStormTimer -= dt;
+  if (G.timeLagTimer > 0) G.timeLagTimer -= dt;
+  if (G.thornTimer > 0) G.thornTimer -= dt;
+  for (const m of G.monsters) if (m.frozenTimer > 0) m.frozenTimer -= dt;
+  if (G.tempAffixes.length) {
+    for (const t of G.tempAffixes) {
+      t.ttl -= dt;
+      if (t.ttl <= 0) {
+        const b = G.balls.find(x => x.id === t.ballId);
+        if (b) b.affixes = b.affixes.filter(a => a !== t.affix);
+      }
+    }
+    G.tempAffixes = G.tempAffixes.filter(t => t.ttl > 0);
+  }
+  // 磁力风暴：牵引掉落/碎片，微牵引怪物
+  if (G.magnetStormTimer > 0 && (G.state === 'flying' || G.state === 'aim')) {
+    const awaken = skillLevel('magnetStorm') >= 3;
+    const anchor = awaken ? HERO : (G.balls[0] || HERO);
+    const pullObj = (obj, sp) => {
+      const dx = anchor.x - obj.x, dy = anchor.y - obj.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 24) { obj.x += dx / d * sp * dt; obj.y += dy / d * sp * dt; }
+    };
+    G.drops.forEach(d => pullObj(d, 260 * skillPower('magnetStorm')));
+    if (G.shard) pullObj(G.shard, 260);
+    for (const m of G.monsters) if (!m.dead && m.type !== 'boss') {
+      const dx = anchor.x - m.x;
+      if (Math.abs(dx) > 18) m.x += Math.sign(dx) * (awaken ? 46 : 22) * dt;
+    }
+    for (const m of G.monsters) if (!m.dead) m.baseX = m.x;
+  }
 
-  if (G.hitstop > 0) { G.hitstop -= dt; return; }
+  // 冰封标记
+  for (const m of G.monsters) if (!m.dead && m.frozenTimer > 0) {
+    ring(m.x, m.y, m.r + 7, 'rgba(165,216,255,0.9)', 3);
+    text('冰封 ' + m.frozenTimer.toFixed(1), m.x, m.y + m.r + 14, 12, '#a5d8ff', 'center', true);
+  }
+  // 荆棘护盾尖刺环 / 时滞延长射线
+  if (G.thornTimer > 0) for (const b of G.balls) {
+    for (let i = 0; i < 10; i++) {
+      const a = i / 10 * Math.PI * 2 + G.time * 3;
+      thickLine(b.x + Math.cos(a) * b.r, b.y + Math.sin(a) * b.r,
+        b.x + Math.cos(a) * (b.r + 11), b.y + Math.sin(a) * (b.r + 11), 3, '#69db7c');
+    }
+  }
+  if (G.timeLagTimer > 0) for (const b of G.balls) {
+    const sp = Math.hypot(b.vx, b.vy) || 1;
+    ctx.globalAlpha = 0.75;
+    thickLine(b.x, b.y, b.x + b.vx / sp * 280, b.y + b.vy / sp * 280, 3, '#66d9e8');
+    ctx.globalAlpha = 1;
+    ring(b.x + b.vx / sp * 280, b.y + b.vy / sp * 280, 12, '#66d9e8', 2.5);
+  }
+  // 霓虹残影光迹：持续 3 秒，每 0.5 秒结算 5 点（每秒 10 伤）
+  if (G.trails.length) {
+    const hitSet = new Set();
+    for (const tr of G.trails) {
+      tr.ttl -= dt; tr.tick += dt;
+      if (tr.tick >= 0.5) {
+        tr.tick = 0;
+        for (const m of G.monsters)
+          if (!m.dead && !hitSet.has(m.id) && dist2(tr.x, tr.y, m.x, m.y) <= 32 * 32) {
+            hitSet.add(m.id);
+            damageMonster(m, 5, { noCrit: true });
+          }
+      }
+    }
+    G.trails = G.trails.filter(tr => tr.ttl > 0);
+  }
 
   // 掉落悬浮 8 秒（战斗时间内计时，瞄准/选遗物时暂停）
   if (G.state === 'flying' || G.state === 'enemy') {
@@ -1893,7 +2428,10 @@ function update(dt) {
         if (m.dead) continue;
         const dx = bh.x - m.x, dy = bh.y - m.y;
         const d = Math.hypot(dx, dy);
-        if (d > 34 && d < 230) {
+        if (bh.kind === 'gravity') {
+          // 重力黑洞：全屏怪 2 秒内向中心拉 50px（25px/s）
+          if (d > 20) { m.x += dx / d * 25 * dt; m.y += dy / d * 25 * dt; m.baseX = m.x; }
+        } else if (d > 34 && d < 230) {
           const pull = (m.type === 'boss' ? 26 : 105) * dt;
           m.x += dx / d * pull; m.y += dy / d * pull;
           m.baseX = m.x;
@@ -1934,6 +2472,10 @@ function update(dt) {
           const b = spawnBall(item.angle, {
             canPegAffix: true, charge: G.volleyCharge,
           });
+          if (b && G.overloadNext) {
+            b.baseR *= 0.7; b.r = b.baseR; b.vx *= 1.5; b.vy *= 1.5;
+            b.overloadHits = G.overloadNext; G.overloadNext = 0;
+          }
           if (!b) { G.launchTimer = 0.16; return; }
           b.extraBounces += G.volleyBounces;
           // 发射词缀：每发 25% 随机 1 个（种子+层+回合判定），赋给首颗主球
@@ -1946,7 +2488,7 @@ function update(dt) {
         G.launchTimer = 0.16;
       }
     }
-    const sub = 4, sdt = dt / sub;
+    const sub = 4, sdt = dt / sub * (G.timeLagTimer > 0 ? 0.1 : 1); // 时滞减速 90%
     for (let s = 0; s < sub; s++)
       for (const b of G.balls) if (!b.dead) stepBall(b, sdt);
     for (const b of G.balls) {
@@ -2416,6 +2958,14 @@ function drawEntities() {
       text(m.name + ' ' + m.hp, m.x, m.y - m.r - 16, 13, '#ffb3b3', 'center', true);
     }
   }
+  // 霓虹残影光迹
+  for (const tr of G.trails) {
+    ctx.globalAlpha = clamp(tr.ttl / 3, 0, 1) * 0.55;
+    glowCircle(tr.x, tr.y, 13, '#ff4dd8', 0.4);
+    circle(tr.x, tr.y, 5, '#ff4dd8');
+    circle(tr.x, tr.y, 2.2, '#ffffff');
+  }
+  ctx.globalAlpha = 1;
   // 掉落道具（悬浮，弹珠触碰拾取；外圈为剩余时间）
   for (const drop of G.drops) {
     const def = DROP_BY_ID[drop.type];
@@ -2624,6 +3174,45 @@ function drawHUD() {
       '背包 · ' + inventoryTotal(), 'bag',
       { size: 15, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
   }
+  // 动能条 + 主动技能槽（底部两侧，长按 0.3 秒或上滑释放防误触）
+  if (G.state === 'aim' || G.state === 'flying') {
+    const emax = energyMax(), efrac = clamp(G.energy / emax, 0, 1);
+    rrect(W / 2 - 90, H - 172, 180, 16, 8, '#1e1b4b');
+    if (efrac > 0) rrect(W / 2 - 89, H - 171, Math.max(10, 178 * efrac), 14, 7,
+      G.freeNextSkill ? '#69db7c' : '#ffe066');
+    text('动能 ' + Math.floor(G.energy) + '/' + emax +
+      (G.freeNextSkill ? ' · 下次免费' : ''), W / 2, H - 163, 12.5, '#1a1207', 'center', true);
+    if (G.skillMsg && (G.skillFlash > 0 || G.timeLagTimer > 0 || G.freezeArmed))
+      text(G.skillMsg, W / 2, H - 188, 13,
+        G.skillFlash > 0 ? '#ff8787' : '#a5f3fc', 'center', true);
+    for (let slot = 0; slot < 2; slot++) {
+      const id = G.shop.skills.equipped[slot];
+      const cx = slot === 0 ? 46 : W - 46, cy = H - 196;
+      const unlocked = slot === 0 || skillSlotsUnlocked() >= 2;
+      if (!unlocked) {
+        circle(cx, cy, 30, 'rgba(13,10,24,0.8)');
+        ring(cx, cy, 30, '#554d6e', 2.5);
+        text('锁', cx, cy - 6, 16, '#9aa0b8', 'center', true);
+        text('3层解锁', cx, cy + 14, 11, '#9aa0b8', 'center', true);
+        continue;
+      }
+      if (!id) continue;
+      const def = SKILL_BY_ID[id];
+      const cost = G.freeNextSkill ? 0 : skillCost(id);
+      const ready = G.energy >= cost;
+      const breathe = ready && !REDUCED_MOTION ? 0.5 + 0.5 * Math.sin(G.time * 5) : 0;
+      glowCircle(cx, cy, 32, G.skillFlash > 0 ? '#ff4d4d' : def.color,
+        ready ? 0.35 + breathe * 0.3 : 0.12);
+      circle(cx, cy, 30, 'rgba(7,10,28,0.92)');
+      ring(cx, cy, 30, G.skillFlash > 0 ? '#ff4d4d' : def.color, ready ? 3.5 : 2);
+      if (ready) ring(cx, cy, 34 + breathe * 3, rgba(def.color, 0.55), 2);
+      glowText(def.icon, cx, cy - 7, 21, ready ? def.color : '#8b84a3', 'center', def.color);
+      text(def.name, cx, cy + 12, 11.5, ready ? '#ffffff' : '#9aa0b8', 'center', true);
+      text('Lv.' + skillLevel(id) + ' · ' + cost, cx, cy + 42, 12,
+        ready ? '#ffe066' : '#ff8787', 'center', true);
+      G.buttons.push({ x: cx - 34, y: cy - 34, w: 68, h: 68, action: 'skill-' + slot });
+    }
+  }
   if (G.state === 'aim') {
     button(12, H - 112, 100, 44, '存档退出', 'save-exit',
       { size: 15, bg: '#0d3b2e', border: '#69db7c', color: '#b2f2bb' });
@@ -2635,8 +3224,26 @@ function drawHUD() {
       { size: 14, border: G.confirmAbandon ? '#ff6b6b' : '#6b5a9e',
         color: G.confirmAbandon ? '#ffb3b3' : '#dde1f2' });
   }
-  if (G.state === 'flying' && G.combo >= 4)
-    text(G.combo + ' 连击!', W - 64, 168, 19, '#ffd43b', 'center', true);
+  if (G.state === 'flying' && G.combo >= 2) {
+    // Combo 计数侧边动态弹跳：随连击变大变红
+    const cf = clamp(G.combo / 24, 0, 1);
+    const csize = 17 + cf * 17 + G.comboPop * 7;
+    const ccol = cf > 0.66 ? '#ff4d4d' : cf > 0.33 ? '#ff922b' : '#ffd43b';
+    ctx.save();
+    if (typeof ctx.translate === 'function') ctx.translate(W - 40, 320);
+    if (typeof ctx.rotate === 'function' && !REDUCED_MOTION)
+      ctx.rotate(Math.sin(G.time * 9) * 0.06 * (1 + G.comboPop));
+    glowText(G.combo + '', 0, -14, csize + 8, ccol, 'center', ccol);
+    text('COMBO', 0, csize * 0.62, 12.5, ccol, 'center', true);
+    ctx.restore();
+  }
+  // 本发/下发新道具激活 chips
+  const fxActive = G.state === 'flying' ? G.volleyFx : G.armedFx;
+  NEW_FX_IDS.filter(id => fxActive[id]).forEach((id, i) => {
+    const def = DROP_BY_ID[id];
+    neonRRect(12, 196 + i * 30, 132, 26, 8, '#1d1748', '#080a20', def.color);
+    text(def.icon + ' ' + def.name, 78, 210 + i * 30, 13, def.color, 'center', true);
+  });
   // 状态 chips：碎片进度 / 推进盾 / 双生芯 / 道具层数 / 保底
   const chips = [];
   chips.push({ t: '● 金币 ' + G.shop.coins, c: '#ffd43b', w: 126 });
@@ -2958,15 +3565,15 @@ function drawShopCard(x, y, w, h, def, meta, price, action, disabledReason) {
   text(def.name, x + 54, y + 18, 16, disabled ? '#c6cadd' : '#ffffff', 'left', true);
   if (price != null) {
     const afford = G.shop.coins >= price;
-    text('● ' + price, x + w - 10, y + 18, 15,
+    text('● ' + price, x + w - (h < 75 ? 56 : 10), y + (h < 75 ? 37 : 18), 15,
       afford ? '#ffd43b' : '#ff8787', 'right', true);
   } else {
     text('已满级', x + w - 10, y + 18, 14, '#69db7c', 'right', true);
   }
   if (h < 75) {
-    if (meta) text(meta, x + w - 10, y + 37, 12,
-      disabled ? '#ffb3b3' : '#ffe066', 'right', true);
-    text(def.desc, x + 12, y + 53, 12, '#c6cadd', 'left');
+    if (meta) text(meta, x + 54, y + 37, 12,
+      disabled ? '#ffb3b3' : '#ffe066', 'left', true);
+    text(def.desc.slice(0, 14), x + 12, y + 53, 12, '#c6cadd', 'left');
   } else {
     wrapText(def.desc, 24).slice(0, 2).forEach((line, i) =>
       text(line, x + 54, y + 43 + i * 16, 12.5, '#c6cadd', 'left'));
@@ -2983,12 +3590,12 @@ function drawShop() {
   text('纯游戏金币 · 不接真实支付 · 不与人民币碎片兑换',
     W / 2, 108, 12.5, '#e8c97a', 'center', true);
   const tabs = [
-    ['items', '消耗道具'], ['run', '局内增益'], ['perm', '永久升级'],
+    ['items', '消耗道具'], ['skills', '主动技能'], ['run', '局内增益'], ['perm', '永久升级'],
   ];
   tabs.forEach(([id, label], i) => {
     const active = G.shopTab === id;
-    button(24 + i * 126, 122, 120, 44, label, 'shop-tab-' + id, {
-      size: 16,
+    button(18 + i * 98, 122, 92, 44, label, 'shop-tab-' + id, {
+      size: 14.5,
       bg: active ? '#4d3800' : '#241b3d',
       border: active ? '#ffd43b' : '#6b5a9e',
       color: active ? '#ffe066' : '#dde1f2',
@@ -2996,14 +3603,65 @@ function drawShop() {
   });
 
   if (G.shopTab === 'items') {
-    SHOP_ITEMS.forEach((item, i) => {
-      const def = SHOP_ITEM_BY_ID[item.id];
-      const check = purchaseCheck('item', item.id);
+    text('货架 8 件 · 点锁保留 · 刷新 10 金币（共 17 种道具轮换）',
+      W / 2, 184, 12.5, '#c6cadd', 'center', true);
+    G.shop.shelf.ids.forEach((id, i) => {
+      const item = SHOP_ITEMS.find(x => x.id === id);
+      const def = SHOP_ITEM_BY_ID[id];
+      const check = purchaseCheck('item', id);
       const x = 24 + (i % 2) * 192;
-      const y = 176 + Math.floor(i / 2) * 68;
+      const y = 196 + Math.floor(i / 2) * 68;
+      const locked = G.shop.shelf.locked.indexOf(id) >= 0;
       drawShopCard(x, y, 180, 64, def,
-        '库存 ×' + inventoryCount(item.id) + '/' + INVENTORY_CAP,
-        item.price, 'buy-item-' + item.id, check.ok ? '' : check.reason);
+        '×' + inventoryCount(id) + '/' + INVENTORY_CAP,
+        item.price, 'buy-item-' + id, check.ok ? '' : check.reason);
+      // 锁定按钮（44 触控，覆盖卡片右下角）
+      neonRRect(x + 132, y + 18, 44, 44, 10,
+        locked ? '#4d3800' : '#241b3d', '#0d0a24', locked ? '#ffd43b' : '#6b5a9e');
+      text(locked ? '锁' : '开', x + 154, y + 41, 16,
+        locked ? '#ffd43b' : '#9aa0b8', 'center', true);
+      G.buttons.push({ x: x + 132, y: y + 18, w: 44, h: 44, action: 'lock-item-' + id });
+    });
+    button(105, 476, 210, 48, '刷新货架 · 10 金币', 'shop-refresh',
+      { size: 16, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
+  } else if (G.shopTab === 'skills') {
+    text('动能：碰撞 +1 · 击杀 +5 · 上限 ' + energyMax() +
+      ' · 槽位 ' + skillSlotsUnlocked() + '/2（长按/上滑释放）',
+      W / 2, 182, 12.5, '#ffe066', 'center', true);
+    SKILLS.forEach((def, i) => {
+      const o = G.shop.skills.owned[def.id];
+      const y = 194 + i * 50;
+      neonRRect(24, y, W - 48, 46, 10, '#2b2160', '#0d0a24', def.color);
+      circle(50, y + 23, 17, 'rgba(7,10,28,0.9)');
+      ring(50, y + 23, 17, def.color, 2.5);
+      glowText(def.icon, 50, y + 24, 17, def.color, 'center', def.color);
+      text(o && o.lv === 1 ? def.name + ' Lv.1'
+        : def.name + (o ? ' Lv.' + o.lv : '') + ' · 动能 ' +
+          (o ? skillCost(def.id) : def.cost), 76, y + 14, 14.5, '#ffffff', 'left', true);
+      if (!(o && o.lv === 1))
+        text(o && o.lv >= 3 ? '觉醒：' + def.awaken : def.desc, 76, y + 33, 11.5, '#c6cadd', 'left');
+      if (!o) {
+        button(318, y + 3, 78, 40, '●' + def.price, 'buy-skill-' + def.id,
+          { size: 14, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
+      } else {
+        const eq = G.shop.skills.equipped;
+        button(274, y + 3, 58, 40, eq[0] === def.id ? '槽1✓' : '装槽1',
+          'equip-skill-0-' + def.id, { size: 12.5, border: def.color });
+        button(336, y + 3, 58, 40, eq[1] === def.id ? '槽2✓' : '装槽2',
+          'equip-skill-1-' + def.id, { size: 12.5, border: def.color });
+        if (o.lv < 3) {
+          const upPrice = o.lv === 1 ? 220 : 380;
+          if (o.lv === 1) {
+            button(150, y + 3, 60, 40, '降耗●' + upPrice, 'up-skill-cost-' + def.id,
+              { size: 11, border: '#69db7c' });
+            button(212, y + 3, 60, 40, '数值●' + upPrice, 'up-skill-power-' + def.id,
+              { size: 11, border: '#ff922b' });
+          } else {
+            button(176, y + 3, 96, 40, '觉醒●' + upPrice, 'up-skill-awaken-' + def.id,
+              { size: 12.5, bg: '#4d3800', border: '#ffd43b', color: '#ffe066' });
+          }
+        }
+      }
     });
   } else {
     const isRun = G.shopTab === 'run';
@@ -3069,9 +3727,9 @@ function drawBag() {
   SHOP_ITEMS.forEach((item, i) => {
     const def = SHOP_ITEM_BY_ID[item.id];
     const count = inventoryCount(item.id);
-    const x = 30 + (i % 3) * 124;
-    const y = 152 + Math.floor(i / 3) * 96;
-    const w = 116, h = 88;
+    const x = 26 + (i % 4) * 94;
+    const y = 148 + Math.floor(i / 4) * 82;
+    const w = 88, h = 76;
     neonRRect(x, y, w, h, 12, count > 0 ? '#2b2160' : '#241d3d',
       count > 0 ? '#0d0a24' : '#120d24', count > 0 ? def.color : '#554d6e');
     if (count > 0) glowCircle(x + w / 2, y + 25, 18, def.color, 0.34);
@@ -3079,13 +3737,13 @@ function drawBag() {
     ring(x + w / 2, y + 25, 18, count > 0 ? def.color : '#8b84a3', 2.5);
     glowText(def.icon, x + w / 2, y + 26, 18, count > 0 ? def.color : '#b9bed6',
       'center', count > 0 ? def.color : '#554d6e');
-    text(def.name, x + w / 2, y + 52, 14.5, count > 0 ? '#ffffff' : '#c6cadd', 'center', true);
-    text(count > 0 ? '库存 ×' + count + ' · 点击使用' : '库存 ×0',
-      x + w / 2, y + 72, 12, count > 0 ? '#ffe066' : '#9aa0b8', 'center', true);
+    text(def.name, x + w / 2, y + 52, 13, count > 0 ? '#ffffff' : '#c6cadd', 'center', true);
+    text(count > 0 ? '×' + count + ' 点击使用' : '库存 ×0',
+      x + w / 2, y + 68, 11.5, count > 0 ? '#ffe066' : '#9aa0b8', 'center', true);
     G.buttons.push({ x, y, w, h, action: 'use-item-' + item.id });
   });
   text(G.bagMessage || '爆弹/黑洞会自动瞄准最密集的怪群',
-    W / 2, 552, 13, G.bagMessage ? '#ffb3b3' : '#9aa0b8', 'center', true);
+    W / 2, 566, 13, G.bagMessage ? '#ffb3b3' : '#9aa0b8', 'center', true);
   button(105, 574, 210, 52, '返回战斗', 'bag-back', { size: 18, bg: '#3a2d5e' });
   text('背包打开时战斗暂停', W / 2, 648, 12.5, '#9aa0b8', 'center');
 }
@@ -3093,11 +3751,26 @@ function draw() {
   G.buttons = [];
   ctx.save();
   if (G.shake > 0 && !REDUCED_MOTION)
-    ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+    ctx.translate((Math.random() - 0.5) * 2 * G.shake, (Math.random() - 0.5) * 2 * G.shake);
+  // 清屏慢镜镜头向击杀点拉近 20%
+  if (G.slowmoTimer > 0 && !REDUCED_MOTION && typeof ctx.scale === 'function') {
+    const z = 1.2;
+    ctx.translate(G.slowmoX, G.slowmoY); ctx.scale(z, z);
+    ctx.translate(-G.slowmoX, -G.slowmoY);
+  }
   drawBackground();
   drawEntities();
   drawAim();
   ctx.restore();
+  // 清屏全屏霓虹色彩反转 0.5 秒
+  if (G.invertTimer > 0 && !REDUCED_MOTION) {
+    ctx.save();
+    if ('globalCompositeOperation' in ctx) ctx.globalCompositeOperation = 'difference';
+    ctx.globalAlpha = 0.82;
+    rect(0, 0, W, H, '#ffffff');
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
   if (G.state === 'menu') drawMenu();
   else if (G.state === 'collection') drawCollection();
   else if (G.state === 'shop') drawShop();
@@ -3172,6 +3845,15 @@ function handleAction(action) {
   else if (action.indexOf('buy-item-') === 0) requestPurchase('item', action.slice(9));
   else if (action.indexOf('buy-run-') === 0) requestPurchase('run', action.slice(8));
   else if (action.indexOf('buy-perm-') === 0) requestPurchase('perm', action.slice(9));
+  else if (action.indexOf('skill-') === 0) castSkill(parseInt(action.slice(6), 10));
+  else if (action.indexOf('buy-skill-') === 0) buySkill(action.slice(10));
+  else if (action.indexOf('equip-skill-') === 0)
+    equipSkill(action.slice(14), parseInt(action.slice(12, 13), 10));
+  else if (action.indexOf('up-skill-cost-') === 0) upgradeSkill(action.slice(14), 'cost');
+  else if (action.indexOf('up-skill-power-') === 0) upgradeSkill(action.slice(15), 'power');
+  else if (action.indexOf('up-skill-awaken-') === 0) upgradeSkill(action.slice(16), '');
+  else if (action === 'shop-refresh') refreshShelf();
+  else if (action.indexOf('lock-item-') === 0) toggleShelfLock(action.slice(10));
   else if (action === 'shop-confirm') confirmPurchase();
   else if (action === 'shop-cancel') G.shopConfirm = null;
   else if (action === 'bag') openBag();
@@ -3205,6 +3887,7 @@ function toMenu() {
   G.runActive = false;
   G.runBuffs = { attack: 0, bounce: 0, life: 0, crit: 0 };
   G.armedCharge = 0; G.armedBounces = 0; G.volleyCharge = 0; G.volleyBounces = 0;
+  G.armedFx = {}; G.volleyFx = {}; G.trails = []; G.comboPitch = 1;
   G.shopConfirm = null; G.shopMessage = ''; G.bagMessage = '';
   G.pendingNewMode = null; G.confirmDeleteSave = false;
   G.mode = 'normal'; G.bossKills = 0; G.settled = '';
@@ -3212,6 +3895,7 @@ function toMenu() {
   setupFloor(1);
   G.state = 'menu';
 }
+let skillPress = null;
 cv.addEventListener('pointerdown', e => {
   e.preventDefault();
   audio();
@@ -3219,9 +3903,32 @@ cv.addEventListener('pointerdown', e => {
   for (let i = G.buttons.length - 1; i >= 0; i--) {
     const b = G.buttons[i];
     if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
+      if (b.action.indexOf('skill-') === 0) {
+        // 防误触：长按 0.3 秒或上滑释放，短按只看说明
+        skillPress = { slot: parseInt(b.action.slice(6), 10),
+          t: performance.now(), y: p.y, id: e.pointerId, fired: false };
+        const id = G.shop.skills.equipped[skillPress.slot];
+        if (id) G.skillMsg = SKILL_BY_ID[id].name + '：' + SKILL_BY_ID[id].desc +
+          '（长按/上滑释放）';
+        return;
+      }
       handleAction(b.action);
       return;
     }
+  }
+  // 时滞二次瞄准：点按位置重定向最近弹珠
+  if (G.timeLagTimer > 0 && G.state === 'flying' && G.balls.length) {
+    let best = G.balls[0], bd = 1e18;
+    for (const b of G.balls) {
+      const d = dist2(p.x, p.y, b.x, b.y);
+      if (d < bd) { bd = d; best = b; }
+    }
+    const sp = Math.max(520, Math.hypot(best.vx, best.vy));
+    const a = Math.atan2(p.y - best.y, p.x - best.x);
+    best.vx = Math.cos(a) * sp; best.vy = Math.sin(a) * sp;
+    G.skillMsg = '二次瞄准完成';
+    burst(best.x, best.y, '#66d9e8', 12, 140);
+    return;
   }
   if (G.state === 'aim') {
     drag = { id: e.pointerId };
@@ -3230,11 +3937,25 @@ cv.addEventListener('pointerdown', e => {
   }
 });
 cv.addEventListener('pointermove', e => {
+  if (skillPress && e.pointerId === skillPress.id && !skillPress.fired) {
+    const p = toLogical(e);
+    if (skillPress.y - p.y > 42) { // 上滑释放
+      skillPress.fired = true;
+      castSkill(skillPress.slot);
+    }
+    return;
+  }
   if (!drag || e.pointerId !== drag.id) return;
   e.preventDefault();
   updateAim(toLogical(e));
 });
 function endDrag(e) {
+  if (skillPress && e.pointerId === skillPress.id) {
+    if (!skillPress.fired && performance.now() - skillPress.t >= 300)
+      castSkill(skillPress.slot); // 长按 0.3 秒释放
+    skillPress = null;
+    return;
+  }
   if (!drag || e.pointerId !== drag.id) return;
   drag = null;
   if (G.state === 'aim' && G.aim && G.aim.valid) launch(G.aim.angle);
@@ -3278,7 +3999,10 @@ if (typeof window !== 'undefined') {
     openShop, closeShop, openBag, closeBag, useInventoryItem,
     inventoryCount, inventoryTotal, permLevel, permActive, grantSettlementCoins,
     MAX_PARTICLES, MAX_TRAIL, burst, drawCharacter,
-    saveRun, continueRun, clearSave, loadSavedRun, normalizeSave, modeName };
+    saveRun, continueRun, clearSave, loadSavedRun, normalizeSave, modeName,
+    NEW_FX_IDS, activateFx, toggleShelfLock, refreshShelf, setHitstop, addShake,
+    SKILLS, castSkill, buySkill, equipSkill, upgradeSkill, skillCost, skillLevel,
+    energyMax, gainEnergy, skillSlotsUnlocked };
 }
 </script>
 </body>
