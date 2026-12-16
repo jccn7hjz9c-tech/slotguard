@@ -240,6 +240,12 @@ const SFX = {
   eventBad() { tone(330, 0.18, 'sawtooth', 0.1, 196); },
   eventFun() { [1046, 880, 1174, 1568].forEach((f, i) => tone(f, 0.09, 'sine', 0.1, null, i * 0.05)); },
   affix() { tone(1320, 0.09, 'sine', 0.1, 1760); },
+  fart(step) { // 恶搞放屁音：低频锯齿下滑 + 低通噪声，五连递增
+    const k = step || 0;
+    tone(150 + k * 28, 0.3, 'sawtooth', 0.16 + k * 0.025, 55 + k * 8);
+    tone(88 + k * 16, 0.34, 'square', 0.1 + k * 0.02, 42, 0.03);
+    noiseBurst(0.24, 0.13 + k * 0.02, 320 + k * 90);
+  },
 };
 
 /* ---------- 遗物（10 件，可叠加） ---------- */
@@ -281,6 +287,7 @@ const DROP_TYPES = [
   { id:'neonTrail',icon:'影', color:'#ff4dd8', name:'霓虹残影', weight:5,  desc:'路径光迹 3 秒每秒 10 伤；动能越大球越大' },
   { id:'splitCrystal',icon:'晶', color:'#66d9e8', name:'分裂晶体', weight:3, desc:'反弹>6 分裂 2 小球（30% 攻，碰撞 3 次）' },
   { id:'phaseShift',icon:'相', color:'#a5d8ff', name:'相位偏移', weight:3, desc:'本发穿透不反弹，穿透伤害 +50%' },
+  { id:'tianFart', icon:'💨', color:'#8be04e', name:'田雨泽的屁', weight:3, desc:'捡到此技能屏幕中间发生连续五次爆炸，每次怪物掉血5%' },
 ];
 const DROP_BY_ID = {};
 DROP_TYPES.forEach(d => { DROP_BY_ID[d.id] = d; });
@@ -304,6 +311,7 @@ const SHOP_ITEMS = [
   { id:'neonTrail', price:90, desc:'路径光迹每秒 10 伤·动能联动' },
   { id:'splitCrystal', price:110, desc:'反弹>6 分裂 2 晶体小球' },
   { id:'phaseShift', price:115, desc:'下发穿透不反弹·伤害 +50%' },
+  { id:'tianFart',  price:188, desc:'屏幕中间连续五次爆炸，每次怪物掉血5%' },
   { id:'heal',      price:65, desc:'立即回复 10 点生命' },
 ];
 const SHOP_ITEM_BY_ID = {};
@@ -558,7 +566,7 @@ const G = {
   bossKills: 0, score: 0, settled: '',
   eventMissStreak: 0,
   stacks: { magnet: 0, frenzy: 0, splitHead: 0, clover: 0 },
-  slowArmed: 0, blackholes: [],
+  slowArmed: 0, blackholes: [], fartQueue: [], fartClouds: [], fartBlastsFired: 0, fartBannerTimer: 0,
   shard: null, runShards: 0, shardNotice: null, dailyShardEligible: false,
   collection: store.get('md-collection', { shards: 0, seenNotice: false, dailyShardDate: '' }),
   shop: loadShop(), runActive: false,
@@ -879,7 +887,7 @@ function continueRun() {
   G.shardNotice = null;
   G.relicChoices = snap.relicChoices.map(id => RELIC_BY_ID[id]);
   G.balls = []; G.launchQueue = []; G.particles = []; G.floaters = [];
-  G.bolts = []; G.rings = []; G.blackholes = []; G.aim = null;
+  G.bolts = []; G.rings = []; G.blackholes = []; G.fartQueue = []; G.fartClouds = []; G.aim = null;
   G.combo = 0; G.healThisTurn = 0; G.confirmAbandon = false;
   G.eventBannerTimer = 0; G.shopConfirm = null; G.bagMessage = '';
   G.pendingNewMode = null; G.confirmDeleteSave = false; G.saveNotice = '';
@@ -1037,7 +1045,7 @@ function useInventoryItem(id) {
   else if (id === 'splitHead' && G.stacks.splitHead >= 3) blocked = '分裂弹头已达上限 3';
   else if (id === 'blackhole' && G.blackholes.length >= 2) blocked = '同屏黑洞已达上限 2';
   else if (id === 'clover' && G.stacks.clover >= 3) blocked = '幸运草已达上限 3';
-  else if ((id === 'bomb' || id === 'blackhole') && aliveCount() === 0)
+  else if ((id === 'bomb' || id === 'blackhole' || id === 'tianFart') && aliveCount() === 0)
     blocked = '场上没有怪物';
   if (blocked) {
     G.bagMessage = blocked;
@@ -1104,6 +1112,8 @@ function useInventoryItem(id) {
   } else if (id === 'clover') {
     G.stacks.clover = Math.min(3, G.stacks.clover + 1);
     addFloater(HERO.x, HERO.y - 46, '幸运草 ×' + G.stacks.clover + ' 正向事件↑', '#51cf66', 15);
+  } else if (id === 'tianFart') {
+    triggerTianFart();
   } else if (NEW_FX_IDS.indexOf(id) >= 0) {
     activateFx(id);
   } else if (id === 'heal') {
@@ -1162,7 +1172,7 @@ function startRun(mode, seedOverride) {
   G.bossKills = 0; G.score = 0; G.settled = '';
   G.eventMissStreak = 0;
   G.stacks = { magnet: 0, frenzy: 0, splitHead: 0, clover: 0 };
-  G.slowArmed = 0; G.blackholes = [];
+  G.slowArmed = 0; G.blackholes = []; G.fartQueue = []; G.fartClouds = []; G.fartBlastsFired = 0;
   G.energy = G.relics.endlessPower ? energyMax() : 30;
   G.skillCasts = 0; G.freeNextSkill = false; G.skillSlot2 = false;
   G.magnetStormTimer = 0; G.timeLagTimer = 0; G.thornTimer = 0;
@@ -1187,7 +1197,7 @@ function setupFloor(f) {
   if (f >= 3) G.skillSlot2 = true; // 关卡奖励解锁第二槽
   if (G.relics.endlessPower) G.energy = energyMax(); // 无尽动力每关补满
   G.aim = null; G.combo = 0;
-  G.stacks.frenzy = 0; G.slowArmed = 0; G.blackholes = []; G.shard = null;
+  G.stacks.frenzy = 0; G.slowArmed = 0; G.blackholes = []; G.fartQueue = []; G.fartClouds = []; G.shard = null;
   const st = stats();
   G.shield = Math.max(G.shield, st.shieldPerFloor);
   const rng = G.rng;
@@ -1558,7 +1568,7 @@ function damageMonster(m, rawDmg, opts) {
   const critChance = stats().crit + (opts.critBonus || 0);
   const crit = !opts.noCrit && G.rng() < critChance;
   let dmg = rawDmg * (crit ? (opts.critMul || 2) : 1);
-  if (m.hardenedHits > 0) { dmg *= 0.6; m.hardenedHits--; }
+  if (m.hardenedHits > 0 && !opts.ignoreHardened) { dmg *= 0.6; m.hardenedHits--; }
   dmg = Math.max(1, Math.round(dmg));
   m.hp -= dmg;
   m.flash = 0.12; m.squash = 1;
@@ -1771,6 +1781,52 @@ function refreshShelf() {
   return true;
 }
 
+/* ---------- 恶搞技能「田雨泽的屁」：屏幕中央连续五次爆炸 ---------- */
+function triggerTianFart() {
+  G.eventBanner = '💨 田雨泽的屁！';
+  G.eventBannerColor = '#8be04e';
+  G.eventBannerTimer = 2.2;
+  G.fartBannerTimer = 2.2;
+  // 首爆立即触发，其余 4 次每 0.35 秒一次（真实时间，不受顿帧拖慢）
+  fartBlast(0);
+  for (let i = 1; i < 5; i++) G.fartQueue.push({ timer: i * 0.35, step: i });
+}
+function fartBlast(step) {
+  const cx = W / 2, cy = H / 2;
+  G.fartBlastsFired++;
+  // 绿色毒气云（上限内）+ 冲击波环 + 震屏 + 放屁音递增
+  const cloudN = REDUCED_MOTION ? 3 : PERF.tier === 'low' ? 4 : 7;
+  for (let i = 0; i < cloudN; i++) {
+    if (G.fartClouds.length >= 40) G.fartClouds.shift();
+    const a = Math.random() * Math.PI * 2, d = Math.random() * 46;
+    G.fartClouds.push({ x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d * 0.7,
+      r: 22 + Math.random() * 30, life: 0.75, maxLife: 0.75 });
+  }
+  G.rings.push({ x: cx, y: cy, r: 18, maxR: 190 + step * 22, life: 0.38, color: '#8be04e' });
+  G.rings.push({ x: cx, y: cy, r: 8, maxR: 120 + step * 16, life: 0.32, color: '#d3f9a5' });
+  burst(cx, cy, '#8be04e', 26 + step * 5, 260 + step * 30);
+  burst(cx, cy, '#e9fac8', 12, 180);
+  addShake(6 + step * 1.2, 0.26);
+  setHitstop(0.05, 0.045);
+  SFX.fart(step);
+  addFloater(cx, cy - 74, '💨 第 ' + (step + 1) + ' 爆 · 全场 -5%', '#b6f09c', 19);
+  // 全场怪物掉最大生命 5%（Boss 同样，最低 1 点）
+  for (const m of G.monsters.slice()) {
+    if (m.dead) continue;
+    const dmg = Math.max(1, Math.round(m.maxHp * 0.05));
+    damageMonster(m, dmg, { noCrit: true, ignoreHardened: true });
+  }
+  if (G.state === 'aim' && G.runActive && aliveCount() === 0) floorCleared();
+}
+function updateFartQueue(rawDt) {
+  if (!G.fartQueue.length) return;
+  for (const q of G.fartQueue) q.timer -= rawDt;
+  const due = G.fartQueue.filter(q => q.timer <= 0);
+  if (!due.length) return;
+  G.fartQueue = G.fartQueue.filter(q => q.timer > 0);
+  for (const q of due) fartBlast(q.step);
+}
+
 /* ---------- 掉落道具：生成与拾取 ---------- */
 function spawnDrop(x, y, source, monster, stage) {
   const rng = subRng(G.seed, G.floor, G.turn, monster ? monster.id : 0,
@@ -1840,6 +1896,8 @@ function pickupDrop(drop, b) {
   } else if (drop.type === 'clover') {
     G.stacks.clover = Math.min(3, G.stacks.clover + 1);
     addFloater(drop.x, drop.y - 26, '幸运草 ×' + G.stacks.clover + ' 正向事件↑', '#51cf66', 15);
+  } else if (drop.type === 'tianFart') {
+    triggerTianFart();
   } else if (NEW_FX_IDS.indexOf(drop.type) >= 0) {
     activateFx(drop.type);
   }
@@ -2478,6 +2536,13 @@ function update(rawDt) {
     if (r.life <= 0) { G.rings[i] = G.rings[G.rings.length - 1]; G.rings.pop(); }
   }
   if (G.eventBannerTimer > 0) G.eventBannerTimer -= dt;
+  if (G.fartBannerTimer > 0) G.fartBannerTimer -= rawDt;
+  updateFartQueue(rawDt);
+  for (let i = G.fartClouds.length - 1; i >= 0; i--) {
+    const c = G.fartClouds[i];
+    c.life -= rawDt; c.r += 46 * rawDt; c.y -= 14 * rawDt;
+    if (c.life <= 0) { G.fartClouds[i] = G.fartClouds[G.fartClouds.length - 1]; G.fartClouds.pop(); }
+  }
   if (G.skillFlash > 0) G.skillFlash -= rawDt;
   if (G.magnetStormTimer > 0) G.magnetStormTimer -= dt;
   if (G.timeLagTimer > 0) G.timeLagTimer -= dt;
@@ -3254,6 +3319,16 @@ function drawEntities() {
     text('¥', sh.x, sh.y + bobY + 1, 19, '#8a5a00', 'center', true);
     glowText('人民币碎片', sh.x, sh.y + bobY + 32, 12.5, '#ffe066', 'center', '#e8a812');
   }
+  // 田雨泽的屁：绿色毒气云
+  for (const c of G.fartClouds) {
+    const a = clamp(c.life / c.maxLife, 0, 1);
+    ctx.globalAlpha = a * 0.34;
+    circle(c.x, c.y, c.r, '#69b53c');
+    ctx.globalAlpha = a * 0.3;
+    circle(c.x - c.r * 0.3, c.y - c.r * 0.25, c.r * 0.62, '#a9e34b');
+    circle(c.x + c.r * 0.34, c.y + c.r * 0.12, c.r * 0.5, '#d3f9a5');
+    ctx.globalAlpha = 1;
+  }
   // 爆炸/硬化光环
   for (const r of G.rings) {
     const alpha = clamp(r.life / 0.32, 0, 1);
@@ -3512,6 +3587,13 @@ function drawHUD() {
     const bw2 = 344;
     neonRRect(W / 2 - bw2 / 2, 238, bw2, 42, 12, '#24184a', '#080a20', G.eventBannerColor);
     text(G.eventBanner, W / 2, 260, 17, G.eventBannerColor, 'center', true);
+    ctx.globalAlpha = 1;
+  }
+  // 恶搞横幅专用层（不被随机事件横幅覆盖）
+  if (G.fartBannerTimer > 0) {
+    ctx.globalAlpha = clamp(G.fartBannerTimer / 0.35, 0, 1);
+    neonRRect(W / 2 - 172, 238, 344, 42, 12, '#1d330f', '#0a1a05', '#8be04e');
+    text('💨 田雨泽的屁！', W / 2, 260, 20, '#b6f09c', 'center', true);
     ctx.globalAlpha = 1;
   }
   if (G.bannerTimer > 0) {
@@ -4258,7 +4340,7 @@ if (typeof window !== 'undefined') {
     saveRun, continueRun, clearSave, loadSavedRun, normalizeSave, modeName,
     NEW_FX_IDS, activateFx, toggleShelfLock, refreshShelf, setHitstop, addShake,
     SKILLS, castSkill, buySkill, equipSkill, upgradeSkill, skillCost, skillLevel,
-    energyMax, gainEnergy, skillSlotsUnlocked };
+    energyMax, gainEnergy, skillSlotsUnlocked, triggerTianFart, fartBlast };
 }
 </script>
 </body>
