@@ -1,0 +1,958 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>阈限空间：无尽黄昏</title>
+<style>
+  html,body{margin:0;padding:0;background:#0a0903;height:100%;overflow:hidden;
+    font-family:"PingFang SC","Microsoft YaHei",sans-serif;-webkit-user-select:none;user-select:none;
+    -webkit-tap-highlight-color:transparent;touch-action:none}
+  #wrap{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;background:#141003}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="cv" width="420" height="740"></canvas></div>
+<script>
+'use strict';
+/* 《阈限空间：无尽黄昏》后室 RPG 恐怖冒险
+   设计来源：Gemini 方案（~/workspace/game-review/gemini-backrooms-2026-12-16.md）
+   俯视角程序迷宫 + 手电径向视野 + 理智/生命/体力 + 记忆碎片升级。 */
+const W = 420, H = 740, TILE = 40;
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const dist2 = (x1, y1, x2, y2) => { const dx = x2 - x1, dy = y2 - y1; return dx * dx + dy * dy; };
+function mulberry(seed) { let a = seed >>> 0; return function () {
+  a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+const LEVELS = [
+  { name: 'Level 0', sub: '昏黄大厅 The Lobby', cols: 25, rows: 25,
+    floor: '#66581f', floor2: '#5c4f1c', wall: '#c8b15c', wallTop: '#e0cb7d', wallEdge: '#6e5f24',
+    carpet: '#6d5f27', sanity: 0.45, vision: 205, wrap: true, dark: false, heat: false,
+    desc: '荧光灯嗡鸣不止。向任何方向走到底，都会从另一边回来。' },
+  { name: 'Level 1', sub: '工业区 Habitable Zone', cols: 27, rows: 27,
+    floor: '#23272e', floor2: '#1e2229', wall: '#646e7d', wallTop: '#828d9e', wallEdge: '#262b33',
+    carpet: '#2c3038', sanity: 0.35, vision: 165, wrap: false, dark: true, heat: false,
+    desc: '混凝土与闪烁的蓝灯带。离开灯光，理智会加速流失。' },
+  { name: 'Level 2', sub: '管廊 Pipe Dreams', cols: 27, rows: 27,
+    floor: '#402613', floor2: '#38200f', wall: '#8a5830', wallTop: '#ab7442', wallEdge: '#3d2513',
+    carpet: '#472b16', sanity: 0.55, vision: 185, wrap: false, dark: false, heat: true,
+    desc: '管道里蒸汽轰鸣，高温让奔跑双倍耗体力。找冷却阀门喘口气。' },
+];
+const ITEMS = {
+  almond: { icon: '🥛', name: '杏仁水', desc: '理智 +30' },
+  bar:    { icon: '🍫', name: '能量棒', desc: '体力回满·加速8秒' },
+  key:    { icon: '🗝️', name: '生锈钥匙', desc: '标记切入点方向' },
+};
+const UPGRADES = [
+  { id: 'tolerance', icon: '🧠', name: '耐受力', desc: '理智流失 -25%' },
+  { id: 'agility',   icon: '👟', name: '敏捷',   desc: '移动速度 +10%' },
+  { id: 'perception',icon: '👁️', name: '感知',   desc: '手电视野 +35' },
+];
+const UPGRADE_COST = 2;
+
+const G = {
+  state: 'menu', // menu | play | pause | upgrade | ending
+  level: 0, time: 0, seed: 1, rng: Math.random,
+  grid: [], cols: 0, rows: 0, explored: null,
+  player: null, entities: [], pickups: [], lamps: [], valves: [],
+  exit: null, exitKnown: false,
+  sanity: 100, hp: 100, stamina: 100, fragments: 0,
+  backpack: [], upgrades: { tolerance: 0, agility: 0, perception: 0 },
+  input: { x: 0, y: 0, run: false }, joy: null,
+  toast: '', toastT: 0, banner: '', bannerT: 0,
+  ending: '', flicker: 1, phantom: null, phantomT: 6, shake: 0,
+  muted: false, started: false, stats: { time: 0, frags: 0, hits: 0 },
+};
+let ctx = null;
+function toast(s) { G.toast = s; G.toastT = 2.6; }
+function banner(s) { G.banner = s; G.bannerT = 3.2; }
+
+/* ---------- 迷宫生成（递归回溯 + 打通环路，保证全图可达） ---------- */
+function genMaze(cols, rows, rng) {
+  const g = [];
+  for (let y = 0; y < rows; y++) { g.push(new Array(cols).fill(1)); }
+  const stack = [[1, 1]]; g[1][1] = 0;
+  while (stack.length) {
+    const [cx, cy] = stack[stack.length - 1];
+    const dirs = [[2,0],[-2,0],[0,2],[0,-2]].filter(([dx,dy]) => {
+      const nx = cx + dx, ny = cy + dy;
+      return nx > 0 && ny > 0 && nx < cols - 1 && ny < rows - 1 && g[ny][nx] === 1; });
+    if (!dirs.length) { stack.pop(); continue; }
+    const [dx, dy] = dirs[Math.floor(rng() * dirs.length)];
+    g[cy + dy / 2][cx + dx / 2] = 0; g[cy + dy][cx + dx] = 0;
+    stack.push([cx + dx, cy + dy]);
+  }
+  // 打通部分墙形成环路（后室的房间感），不破坏可达性
+  let loops = Math.floor(cols * rows * 0.055);
+  while (loops-- > 0) {
+    const x = 1 + Math.floor(rng() * (cols - 2)), y = 1 + Math.floor(rng() * (rows - 2));
+    if (g[y][x] === 1 && ((g[y][x-1] === 0 && g[y][x+1] === 0) || (g[y-1][x] === 0 && g[y+1][x] === 0)))
+      g[y][x] = 0;
+  }
+  return g;
+}
+function bfsDist(g, cols, rows, sx, sy) {
+  const d = new Array(cols * rows).fill(-1), q = [[sx, sy]]; d[sy * cols + sx] = 0;
+  while (q.length) { const [x, y] = q.shift();
+    for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
+      if (g[ny][nx] === 1 || d[ny * cols + nx] >= 0) continue;
+      d[ny * cols + nx] = d[y * cols + x] + 1; q.push([nx, ny]); } }
+  return d;
+}
+function tileAt(tx, ty) {
+  const L = LEVELS[G.level];
+  if (L.wrap) { tx = ((tx % G.cols) + G.cols) % G.cols; ty = ((ty % G.rows) + G.rows) % G.rows;
+    if (tx === 0 || ty === 0 || tx === G.cols - 1 || ty === G.rows - 1) return 0; // 回环层边界开放
+  }
+  else if (tx < 0 || ty < 0 || tx >= G.cols || ty >= G.rows) return 1;
+  return G.grid[ty][tx];
+}
+function collide(x, y, r) {
+  const x0 = Math.floor((x - r) / TILE), x1 = Math.floor((x + r) / TILE);
+  const y0 = Math.floor((y - r) / TILE), y1 = Math.floor((y + r) / TILE);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+    if (!tileAt(tx, ty)) continue;
+    // 回环层把墙块映射到离实体最近的副本坐标再判碰撞
+    let wx = tx * TILE, wy = ty * TILE;
+    if (LEVELS[G.level].wrap) {
+      const MW = G.cols * TILE, MH = G.rows * TILE;
+      while (wx - x > MW / 2) wx -= MW; while (x - wx > MW / 2) wx += MW;
+      while (wy - y > MH / 2) wy -= MH; while (y - wy > MH / 2) wy += MH;
+    }
+    const nx = clamp(x, wx, wx + TILE), ny = clamp(y, wy, wy + TILE);
+    if (dist2(x, y, nx, ny) < r * r) return true;
+  }
+  return false;
+}
+function moveEntity(e, dx, dy) {
+  if (!collide(e.x + dx, e.y, e.r)) e.x += dx;
+  if (!collide(e.x, e.y + dy, e.r)) e.y += dy;
+  if (LEVELS[G.level].wrap) {
+    const MW = G.cols * TILE, MH = G.rows * TILE;
+    e.x = ((e.x % MW) + MW) % MW; e.y = ((e.y % MH) + MH) % MH;
+  }
+}
+function wrapDelta(a, b, size) { // b-a 的最短环面差
+  let d = b - a; if (!LEVELS[G.level].wrap) return d;
+  if (d > size / 2) d -= size; if (d < -size / 2) d += size; return d;
+}
+function los(x1, y1, x2, y2) {
+  const steps = Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 14);
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (tileAt(Math.floor((x1 + (x2 - x1) * t) / TILE),
+               Math.floor((y1 + (y2 - y1) * t) / TILE))) return false;
+  }
+  return true;
+}
+
+/* ---------- 关卡构建 ---------- */
+function freeTiles(rng, minD, dist, used) {
+  const out = [];
+  for (let y = 1; y < G.rows - 1; y++) for (let x = 1; x < G.cols - 1; x++) {
+    if (G.grid[y][x] || dist[y * G.cols + x] < minD) continue;
+    if (used.has(x + ',' + y)) continue;
+    out.push([x, y]);
+  }
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+function buildLevel(level, seed) {
+  const L = LEVELS[level];
+  G.level = level; G.cols = L.cols; G.rows = L.rows;
+  G.rng = mulberry(seed * 7919 + level * 104729 + 13);
+  G.grid = genMaze(L.cols, L.rows, G.rng);
+  const dist = bfsDist(G.grid, L.cols, L.rows, 1, 1);
+  // 切入点：离出生点最远的可达格
+  let best = [1, 1], bd = -1;
+  for (let y = 0; y < L.rows; y++) for (let x = 0; x < L.cols; x++)
+    if (dist[y * L.cols + x] > bd) { bd = dist[y * L.cols + x]; best = [x, y]; }
+  G.exit = { x: (best[0] + 0.5) * TILE, y: (best[1] + 0.5) * TILE, tx: best[0], ty: best[1] };
+  G.exitKnown = false;
+  G.player = { x: 1.5 * TILE, y: 1.5 * TILE, r: 13, face: Math.PI / 2,
+               invuln: 0, speedBuff: 0, stepAcc: 0, moving: false, running: false, wasMoving: false };
+  const used = new Set(['1,1', best[0] + ',' + best[1]]);
+  const spots = freeTiles(G.rng, 5, dist, used);
+  const take = () => { const s = spots.pop(); if (!s) return null;
+    used.add(s[0] + ',' + s[1]); return { x: (s[0] + 0.5) * TILE, y: (s[1] + 0.5) * TILE }; };
+  G.pickups = [];
+  const addPick = (kind, n) => { for (let i = 0; i < n; i++) { const p = take();
+    if (p) G.pickups.push({ kind, x: p.x, y: p.y, ph: G.rng() * 6.28 }); } };
+  addPick('almond', 3); addPick('bar', 2); addPick('key', 1); addPick('fragment', 6);
+  G.lamps = []; G.valves = [];
+  if (L.dark) for (let i = 0; i < 9; i++) { const p = take(); if (p) G.lamps.push(p); }
+  if (L.heat) for (let i = 0; i < 5; i++) { const p = take();
+    if (p) G.valves.push({ x: p.x, y: p.y, cool: 0 }); }
+  G.entities = [];
+  const nSteal = level === 0 ? 1 : 2, nSmile = level === 0 ? 1 : 2;
+  for (let i = 0; i < nSteal; i++) { const p = take(); if (p) G.entities.push({
+    kind: 'stealer', x: p.x, y: p.y, r: 15, state: 'wander', dir: G.rng() * 6.28,
+    wanderT: 0, cool: 0, ph: G.rng() * 6.28 }); }
+  for (let i = 0; i < nSmile; i++) { const p = take(); if (p) G.entities.push({
+    kind: 'smiler', x: p.x, y: p.y, r: 16, state: 'lurk', alpha: 1, ph: G.rng() * 6.28 }); }
+  G.explored = new Uint8Array(L.cols * L.rows);
+  banner(L.name);
+  toast(L.desc);
+}
+function newRun(seed) {
+  G.seed = seed || (Date.now() % 100000);
+  G.sanity = 100; G.hp = 100; G.stamina = 100; G.fragments = 0;
+  G.backpack = []; G.upgrades = { tolerance: 0, agility: 0, perception: 0 };
+  G.stats = { time: 0, frags: 0, hits: 0 }; G.ending = '';
+  buildLevel(0, G.seed);
+  G.state = 'play'; G.started = true;
+  saveGame();
+}
+function visionR() {
+  return LEVELS[G.level].vision + G.upgrades.perception * 35;
+}
+function nearLamp() {
+  if (!LEVELS[G.level].dark) return true;
+  return G.lamps.some(l => dist2(G.player.x, G.player.y, l.x, l.y) < 130 * 130);
+}
+
+/* ---------- 存档 ---------- */
+const SAVE_KEY = 'backrooms_save';
+function saveGame() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({
+    seed: G.seed, level: G.level, sanity: G.sanity, hp: G.hp,
+    fragments: G.fragments, backpack: G.backpack, upgrades: G.upgrades,
+    stats: G.stats })); } catch (e) {}
+}
+function loadSave() {
+  try { const s = localStorage.getItem(SAVE_KEY);
+    return s ? JSON.parse(s) : null; } catch (e) { return null; }
+}
+function continueRun() {
+  const s = loadSave(); if (!s) return false;
+  G.seed = s.seed; G.sanity = s.sanity; G.hp = s.hp; G.fragments = s.fragments;
+  G.backpack = s.backpack || []; G.upgrades = s.upgrades;
+  G.stats = s.stats || { time: 0, frags: 0, hits: 0 };
+  buildLevel(clamp(s.level, 0, 2), G.seed);
+  G.state = 'play'; G.started = true;
+  return true;
+}
+
+/* ---------- 道具 / 升级 ---------- */
+function useItem(i) {
+  const kind = G.backpack[i]; if (!kind || G.state !== 'play') return false;
+  if (kind === 'almond') { G.sanity = clamp(G.sanity + 30, 0, 100); toast('杏仁水：理智 +30'); }
+  else if (kind === 'bar') { G.stamina = 100; G.player.speedBuff = 8; toast('能量棒：体力回满，脚步轻快'); }
+  else if (kind === 'key') { G.exitKnown = true; toast('钥匙转动了不存在的锁——切入点已被标记'); }
+  else return false;
+  G.backpack.splice(i, 1); sfx('item'); saveGame();
+  return true;
+}
+function chooseUpgrade(id) {
+  if (G.state !== 'upgrade') return false;
+  if (id) {
+    if (G.fragments < UPGRADE_COST) { toast('记忆碎片不足（需要 ' + UPGRADE_COST + '）'); return false; }
+    G.fragments -= UPGRADE_COST; G.upgrades[id]++;
+    toast('记忆沉淀：' + UPGRADES.find(u => u.id === id).name + ' Lv.' + G.upgrades[id]);
+  }
+  if (G.level >= 2) { endGame('escape'); return true; }
+  G.sanity = clamp(G.sanity + 25, 0, 100); G.hp = clamp(G.hp + 20, 0, 100);
+  buildLevel(G.level + 1, G.seed);
+  G.state = 'play'; saveGame();
+  return true;
+}
+function endGame(kind) {
+  G.ending = kind; G.state = 'ending';
+  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  sfx(kind === 'escape' ? 'escape' : 'doom');
+}
+
+/* ---------- 主更新 ---------- */
+function update(dt) {
+  G.time += dt;
+  if (G.toastT > 0) G.toastT -= dt;
+  if (G.bannerT > 0) G.bannerT -= dt;
+  if (G.state !== 'play') return;
+  const L = LEVELS[G.level], p = G.player;
+  G.stats.time += dt;
+  // 灯光闪烁
+  G.flicker = (G.rng() < 0.012) ? 0.55 + G.rng() * 0.3 : Math.min(1, G.flicker + dt * 6);
+  // 移动
+  const mag = Math.hypot(G.input.x, G.input.y);
+  p.moving = mag > 0.18;
+  const wantRun = G.input.run && p.moving && G.stamina > 1;
+  p.running = wantRun;
+  if (p.moving) {
+    p.face = Math.atan2(G.input.y, G.input.x);
+    let sp = (wantRun ? 208 : 138) * (1 + G.upgrades.agility * 0.10);
+    if (p.speedBuff > 0) sp *= 1.18;
+    const s = Math.min(1, mag);
+    moveEntity(p, G.input.x / (mag || 1) * sp * s * dt,
+                  G.input.y / (mag || 1) * sp * s * dt);
+    p.stepAcc += sp * s * dt;
+    if (p.stepAcc > (wantRun ? 52 : 44)) { p.stepAcc = 0; sfx('step'); }
+  } else if (p.wasMoving && G.rng() < 0.10) {
+    setTimeout(() => sfx('step'), 260); // 多响一声：有什么在跟着你
+  }
+  p.wasMoving = p.moving;
+  if (p.speedBuff > 0) p.speedBuff -= dt;
+  if (p.invuln > 0) p.invuln -= dt;
+  // 体力
+  if (wantRun) G.stamina = clamp(G.stamina - (L.heat ? 36 : 18) * dt, 0, 100);
+  else G.stamina = clamp(G.stamina + (p.moving ? 8 : 15) * dt, 0, 100);
+  // 理智
+  let drain = L.sanity * Math.pow(0.75, G.upgrades.tolerance);
+  if (L.dark && !nearLamp()) drain += 1.7;
+  G.sanity = clamp(G.sanity - drain * dt, 0, 100);
+  // 探索记录（小地图）
+  const ptx = Math.floor(p.x / TILE), pty = Math.floor(p.y / TILE);
+  for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+    let tx = ptx + dx, ty = pty + dy;
+    if (L.wrap) { tx = ((tx % G.cols) + G.cols) % G.cols; ty = ((ty % G.rows) + G.rows) % G.rows; }
+    if (tx >= 0 && ty >= 0 && tx < G.cols && ty < G.rows && dx * dx + dy * dy <= 11)
+      G.explored[ty * G.cols + tx] = 1;
+  }
+  // 拾取
+  for (let i = G.pickups.length - 1; i >= 0; i--) {
+    const it = G.pickups[i];
+    const dx = wrapDelta(p.x, it.x, G.cols * TILE), dy = wrapDelta(p.y, it.y, G.rows * TILE);
+    if (dx * dx + dy * dy > 26 * 26) continue;
+    if (it.kind === 'fragment') {
+      G.fragments++; G.stats.frags++; G.pickups.splice(i, 1);
+      toast('记忆碎片 +1（共 ' + G.fragments + '）'); sfx('frag'); saveGame();
+    } else if (G.backpack.length < 4) {
+      G.backpack.push(it.kind); G.pickups.splice(i, 1);
+      toast('拾取 ' + ITEMS[it.kind].name + '（点背包使用）'); sfx('pick'); saveGame();
+    } else if (G.toastT <= 0) toast('背包满了（4 格）');
+  }
+  // 冷却阀门
+  for (const v of G.valves) {
+    if (v.cool > 0) v.cool -= dt;
+    if (v.cool <= 0 && dist2(p.x, p.y, v.x, v.y) < 34 * 34) {
+      v.cool = 20; G.stamina = 100; G.sanity = clamp(G.sanity + 6, 0, 100);
+      toast('冷却蒸汽扑面：体力回满，理智 +6'); sfx('valve');
+    }
+  }
+  updateEntities(dt);
+  // 边缘幻影
+  G.phantomT -= dt;
+  if (G.phantomT <= 0) {
+    G.phantomT = 5 + G.rng() * 7;
+    if (G.sanity < 65) G.phantom = { a: G.rng() * 6.28, t: 0.5 };
+  }
+  if (G.phantom) { G.phantom.t -= dt; if (G.phantom.t <= 0) G.phantom = null; }
+  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 14);
+  // 切入点
+  const edx = wrapDelta(p.x, G.exit.x, G.cols * TILE),
+        edy = wrapDelta(p.y, G.exit.y, G.rows * TILE);
+  if (edx * edx + edy * edy < 30 * 30) {
+    sfx('noclip');
+    if (G.level >= 2) { G.state = 'upgrade'; banner('你穿过了最后一层墙……'); }
+    else G.state = 'upgrade';
+    saveGame(); return;
+  }
+  if (G.sanity <= 0) endGame('madness');
+  else if (G.hp <= 0) endGame('taken');
+}
+
+function updateEntities(dt) {
+  const p = G.player, MW = G.cols * TILE, MH = G.rows * TILE;
+  for (const e of G.entities) {
+    const dx = wrapDelta(e.x, p.x, MW), dy = wrapDelta(e.y, p.y, MH);
+    const d = Math.hypot(dx, dy);
+    if (e.kind === 'stealer') {
+      if (e.cool > 0) e.cool -= dt;
+      const sees = d < 270 && los(e.x, e.y, e.x + dx, e.y + dy);
+      if (e.cool <= 0 && sees && p.running) e.state = 'chase';
+      else if (!sees || d > 340 || !p.running) { if (e.state === 'chase' && d > 200) e.state = 'wander'; }
+      if (e.state === 'chase') {
+        const sp = 172;
+        moveEntity(e, dx / (d || 1) * sp * dt, dy / (d || 1) * sp * dt);
+        if (d < 30 && p.invuln <= 0) {
+          G.hp = clamp(G.hp - 20, 0, 100); G.sanity = clamp(G.sanity - 8, 0, 100);
+          p.invuln = 1.6; G.shake = 6; G.stats.hits++;
+          e.cool = 3; e.state = 'wander'; e.dir = Math.atan2(-dy, -dx);
+          toast('窃皮者抓伤了你！生命 -20'); sfx('hit'); saveGame();
+        }
+      } else {
+        e.wanderT -= dt;
+        if (e.wanderT <= 0) { e.wanderT = 1.6 + G.rng() * 2.4; e.dir = G.rng() * 6.28; }
+        const ox = e.x, oy = e.y;
+        moveEntity(e, Math.cos(e.dir) * 52 * dt, Math.sin(e.dir) * 52 * dt);
+        if (Math.abs(e.x - ox) + Math.abs(e.y - oy) < 0.1) e.dir += 2.2;
+      }
+    } else { // smiler
+      // 手电正面照射会把它逼退消散（过一会儿在别处重新凝聚）
+      const angTo = Math.atan2(-dy, -dx); // 玩家->笑脸方向
+      let da = Math.abs(((angTo - p.face) % 6.283 + 9.425) % 6.283 - 3.142);
+      const lit = d < visionR() * 0.95 && da < 0.62 && los(p.x, p.y, p.x + dx, p.y + dy);
+      if (lit) e.alpha = Math.max(0, e.alpha - dt * 0.9);
+      else e.alpha = Math.min(1, e.alpha + dt * 0.25);
+      if (e.alpha <= 0.02) { // 在远处重新凝聚
+        const spots = [];
+        for (let y = 1; y < G.rows - 1; y++) for (let x = 1; x < G.cols - 1; x++)
+          if (!G.grid[y][x] && dist2(p.x, p.y, (x + .5) * TILE, (y + .5) * TILE) > 420 * 420)
+            spots.push([x, y]);
+        if (spots.length) { const s = spots[Math.floor(G.rng() * spots.length)];
+          e.x = (s[0] + .5) * TILE; e.y = (s[1] + .5) * TILE; }
+        e.alpha = 0.35;
+      }
+      if (d < 165 && e.alpha > 0.4)
+        G.sanity = clamp(G.sanity - 2.4 * dt * (1 - d / 220), 0, 100);
+      if (d < 30 && e.alpha > 0.5 && p.invuln <= 0) {
+        G.sanity = clamp(G.sanity - 15, 0, 100); p.invuln = 1.6; G.shake = 5;
+        e.alpha = 0.02; toast('笑脸贴了上来——理智 -15'); sfx('smiler'); saveGame();
+      }
+    }
+  }
+}
+
+/* ---------- 音频：低频嗡鸣 + 脚步 + 合成音效 ---------- */
+let AC = null, humNodes = null;
+function ensureAudio() {
+  if (AC || typeof window === 'undefined' || !window.AudioContext) return;
+  try {
+    AC = new window.AudioContext();
+    const g = AC.createGain(); g.gain.value = G.muted ? 0 : 0.016; g.connect(AC.destination);
+    const o1 = AC.createOscillator(), o2 = AC.createOscillator();
+    o1.frequency.value = 110; o2.frequency.value = 112; // 差拍嗡鸣
+    o1.connect(g); o2.connect(g); o1.start(); o2.start();
+    humNodes = { g };
+  } catch (e) { AC = null; }
+}
+function tone(f, dur, type, vol, slide) {
+  if (!AC || G.muted) return;
+  const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
+  o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), t + dur);
+  g.gain.setValueAtTime(vol || 0.08, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+function noiseHit(dur, vol, freq) {
+  if (!AC || G.muted) return;
+  const n = Math.floor(AC.sampleRate * dur), buf = AC.createBuffer(1, n, AC.sampleRate);
+  const d = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+  const src = AC.createBufferSource(); src.buffer = buf;
+  const f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq || 500;
+  const g = AC.createGain(); g.gain.value = vol;
+  src.connect(f); f.connect(g); g.connect(AC.destination); src.start();
+}
+function sfx(name) {
+  if (!AC || G.muted) return;
+  if (name === 'step') noiseHit(0.07, 0.05, 420);
+  else if (name === 'pick') tone(660, 0.12, 'sine', 0.06, 880);
+  else if (name === 'frag') { tone(1046, 0.18, 'sine', 0.06); tone(1568, 0.24, 'sine', 0.04); }
+  else if (name === 'item') tone(523, 0.16, 'triangle', 0.07, 784);
+  else if (name === 'hit') { noiseHit(0.25, 0.16, 300); tone(90, 0.3, 'sawtooth', 0.1, 45); }
+  else if (name === 'smiler') tone(1400, 0.5, 'sine', 0.05, 700);
+  else if (name === 'valve') noiseHit(0.6, 0.07, 2400);
+  else if (name === 'noclip') tone(220, 0.7, 'sine', 0.09, 880);
+  else if (name === 'escape') [523, 659, 784, 1046].forEach((f, i) =>
+    setTimeout(() => tone(f, 0.5, 'triangle', 0.08), i * 160));
+  else if (name === 'doom') tone(160, 1.6, 'sawtooth', 0.09, 40);
+}
+
+/* ---------- 绘制 ---------- */
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function text(s, x, y, size, color, align, bold) {
+  ctx.font = (bold ? 'bold ' : '') + size + 'px "PingFang SC","Microsoft YaHei",sans-serif';
+  ctx.fillStyle = color; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(s, x, y);
+}
+function draw() {
+  if (!ctx) return;
+  if (G.state === 'menu') return drawMenu();
+  if (G.state === 'ending') return drawEnding();
+  drawWorld();
+  drawHUD();
+  if (G.state === 'pause') drawPause();
+  if (G.state === 'upgrade') drawUpgrade();
+}
+function drawWorld() {
+  const L = LEVELS[G.level], p = G.player;
+  const shx = G.shake ? (Math.random() - .5) * G.shake : 0;
+  const shy = G.shake ? (Math.random() - .5) * G.shake : 0;
+  const camX = p.x - W / 2 + shx, camY = p.y - H / 2 + shy;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  const tx0 = Math.floor(camX / TILE) - 1, tx1 = Math.floor((camX + W) / TILE) + 1;
+  const ty0 = Math.floor(camY / TILE) - 1, ty1 = Math.floor((camY + H) / TILE) + 1;
+  for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+    const sx = tx * TILE - camX, sy = ty * TILE - camY;
+    const wall = tileAt(tx, ty);
+    let gx = tx, gy = ty;
+    if (L.wrap) { gx = ((tx % G.cols) + G.cols) % G.cols; gy = ((ty % G.rows) + G.rows) % G.rows; }
+    const checker = ((gx + gy) & 1) === 0;
+    if (!wall) {
+      ctx.fillStyle = checker ? L.floor : L.floor2;
+      ctx.fillRect(sx, sy, TILE + 1, TILE + 1);
+      ctx.fillStyle = L.carpet; ctx.globalAlpha = 0.35;
+      ctx.fillRect(sx + 3, sy + 3, TILE - 6, TILE - 6); ctx.globalAlpha = 1;
+      if (G.level === 2) { // 管廊地面管道线
+        ctx.strokeStyle = 'rgba(255,150,60,0.25)'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(sx, sy + TILE / 2); ctx.lineTo(sx + TILE, sy + TILE / 2); ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = L.wall; ctx.fillRect(sx, sy, TILE + 1, TILE + 1);
+      ctx.fillStyle = L.wallTop; ctx.fillRect(sx, sy, TILE + 1, 9);
+      ctx.fillStyle = L.wallEdge; ctx.fillRect(sx, sy + TILE - 5, TILE + 1, 5);
+      if (G.level === 0) { // 墙纸条纹
+        ctx.fillStyle = 'rgba(110,95,36,0.5)';
+        ctx.fillRect(sx + 9, sy, 3, TILE); ctx.fillRect(sx + 27, sy, 3, TILE);
+      }
+      if (G.level === 2) { // 墙上管道
+        ctx.fillStyle = '#4a2c15'; ctx.fillRect(sx, sy + 14, TILE + 1, 7);
+        ctx.fillStyle = 'rgba(255,170,80,0.35)'; ctx.fillRect(sx, sy + 14, TILE + 1, 2);
+      }
+    }
+  }
+  const scr = (x, y) => [W / 2 + wrapDelta(p.x, x, G.cols * TILE) + shx,
+                         H / 2 + wrapDelta(p.y, y, G.rows * TILE) + shy];
+  // 灯光区（Level 1）
+  for (const l of G.lamps) {
+    const [sx, sy] = scr(l.x, l.y);
+    const grd = ctx.createRadialGradient(sx, sy, 6, sx, sy, 135);
+    grd.addColorStop(0, 'rgba(140,190,255,' + 0.34 * G.flicker + ')');
+    grd.addColorStop(1, 'rgba(140,190,255,0)');
+    ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(sx, sy, 135, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#cfe6ff'; ctx.beginPath(); ctx.arc(sx, sy, 5, 0, 6.29); ctx.fill();
+  }
+  // 冷却阀门
+  for (const v of G.valves) {
+    const [sx, sy] = scr(v.x, v.y);
+    ctx.fillStyle = v.cool > 0 ? '#5a4632' : '#3fa7c4';
+    ctx.beginPath(); ctx.arc(sx, sy, 13, 0, 6.29); ctx.fill();
+    ctx.strokeStyle = '#dff6ff'; ctx.lineWidth = 2.5;
+    for (let i = 0; i < 3; i++) { const a = i * 2.09 + G.time * (v.cool > 0 ? 0 : 0.6);
+      ctx.beginPath(); ctx.moveTo(sx, sy);
+      ctx.lineTo(sx + Math.cos(a) * 11, sy + Math.sin(a) * 11); ctx.stroke(); }
+    text('阀', sx, sy + 24, 11, '#bfe9f5');
+  }
+  // 切入点
+  {
+    const [sx, sy] = scr(G.exit.x, G.exit.y);
+    const pulse = 0.6 + 0.4 * Math.sin(G.time * 3.2);
+    ctx.fillStyle = 'rgba(20,16,4,0.92)';
+    rr(sx - 17, sy - 26, 34, 52, 4); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,230,140,' + pulse + ')'; ctx.lineWidth = 2.5;
+    rr(sx - 17, sy - 26, 34, 52, 4); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,240,180,' + (0.25 + 0.3 * pulse) + ')';
+    ctx.fillRect(sx - 2, sy - 24, 4, 48);
+    text('切入点', sx, sy - 38, 12, '#ffe9a0', 'center', true);
+  }
+  // 拾取物
+  for (const it of G.pickups) {
+    const [sx, sy] = scr(it.x, it.y);
+    if (sx < -40 || sx > W + 40 || sy < -40 || sy > H + 40) continue;
+    const bob = Math.sin(G.time * 3 + it.ph) * 3;
+    if (it.kind === 'fragment') {
+      ctx.fillStyle = 'rgba(170,220,255,0.25)';
+      ctx.beginPath(); ctx.arc(sx, sy + bob, 14, 0, 6.29); ctx.fill();
+      ctx.fillStyle = '#bfe6ff';
+      ctx.beginPath(); ctx.moveTo(sx, sy - 10 + bob); ctx.lineTo(sx + 7, sy + bob);
+      ctx.lineTo(sx, sy + 10 + bob); ctx.lineTo(sx - 7, sy + bob); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath(); ctx.arc(sx, sy + bob, 15, 0, 6.29); ctx.fill();
+      text(ITEMS[it.kind].icon, sx, sy + bob + 1, 19, '#fff');
+    }
+  }
+  // 实体
+  for (const e of G.entities) {
+    const [sx, sy] = scr(e.x, e.y);
+    if (sx < -70 || sx > W + 70 || sy < -70 || sy > H + 70) continue;
+    if (e.kind === 'stealer') {
+      const wob = Math.sin(G.time * 5 + e.ph) * 2;
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 16, 15, 6, 0, 0, 6.29); ctx.fill();
+      const grd = ctx.createRadialGradient(sx, sy - 6, 3, sx, sy, 24);
+      grd.addColorStop(0, '#e8c9b0'); grd.addColorStop(1, 'rgba(190,150,125,0.55)');
+      ctx.fillStyle = grd;
+      ctx.beginPath(); ctx.ellipse(sx, sy + wob * 0.4, 14, 21, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(60,35,25,0.85)'; // 无五官的脸，只有一道缝
+      ctx.fillRect(sx - 1.5, sy - 12 + wob * 0.4, 3, 13);
+      if (e.state === 'chase') text('!', sx, sy - 34, 20, '#ff5544', 'center', true);
+    } else {
+      ctx.globalAlpha = e.alpha;
+      ctx.fillStyle = 'rgba(5,5,10,0.88)';
+      ctx.beginPath(); ctx.ellipse(sx, sy, 19, 25, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = '#f5f8ff';
+      ctx.beginPath(); ctx.arc(sx - 7, sy - 7, 3.4, 0, 6.29); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx + 7, sy - 7, 3.4, 0, 6.29); ctx.fill();
+      ctx.strokeStyle = '#f5f8ff'; ctx.lineWidth = 2.6;
+      ctx.beginPath(); ctx.arc(sx, sy + 2, 10, 0.25, Math.PI - 0.25); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+  // 玩家
+  {
+    const sx = W / 2 + shx, sy = H / 2 + shy;
+    const blink = p.invuln > 0 && Math.floor(G.time * 12) % 2 === 0;
+    ctx.globalAlpha = blink ? 0.35 : 1;
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath(); ctx.ellipse(sx, sy + 15, 13, 5.5, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#2e4a66'; // 外套
+    ctx.beginPath(); ctx.ellipse(sx, sy + 4, 12.5, 14, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#e8c39a'; // 头
+    ctx.beginPath(); ctx.arc(sx, sy - 9, 8.5, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#33302a'; // 头发
+    ctx.beginPath(); ctx.arc(sx, sy - 11.5, 8.5, Math.PI, 6.29); ctx.fill();
+    // 手电
+    const hx = sx + Math.cos(p.face) * 15, hy = sy + Math.sin(p.face) * 15;
+    ctx.fillStyle = '#ffd76a'; ctx.beginPath(); ctx.arc(hx, hy, 4, 0, 6.29); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  // 手电光锥 + 黑暗
+  const vr = visionR() * (0.94 + 0.06 * G.flicker);
+  const dark = ctx.createRadialGradient(W / 2, H / 2, vr * 0.35, W / 2, H / 2, vr * 1.45);
+  const baseA = LEVELS[G.level].dark ? 0.97 : 0.93;
+  dark.addColorStop(0, 'rgba(0,0,0,0)');
+  dark.addColorStop(0.62, 'rgba(0,0,0,' + baseA * 0.55 + ')');
+  dark.addColorStop(1, 'rgba(0,0,0,' + baseA + ')');
+  ctx.fillStyle = dark; ctx.fillRect(0, 0, W, H);
+  // 光锥亮芯
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  const cone = ctx.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, vr);
+  cone.addColorStop(0, 'rgba(255,236,170,0.16)');
+  cone.addColorStop(1, 'rgba(255,236,170,0)');
+  ctx.fillStyle = cone;
+  ctx.beginPath(); ctx.moveTo(W / 2, H / 2);
+  ctx.arc(W / 2, H / 2, vr, p.face - 0.62, p.face + 0.62);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+  // 笑脸的眼睛穿透黑暗（恐怖感来源）
+  for (const e of G.entities) if (e.kind === 'smiler' && e.alpha > 0.3) {
+    const [sx, sy] = scr(e.x, e.y);
+    const d = Math.hypot(sx - W / 2, sy - H / 2);
+    if (d > vr * 0.8 && d < vr * 2.1) {
+      ctx.globalAlpha = e.alpha * 0.9;
+      ctx.fillStyle = '#eef3ff';
+      ctx.beginPath(); ctx.arc(sx - 7, sy - 7, 3, 0, 6.29); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx + 7, sy - 7, 3, 0, 6.29); ctx.fill();
+      ctx.strokeStyle = '#eef3ff'; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(sx, sy + 2, 10, 0.25, Math.PI - 0.25); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+  // 理智低：噪声 + 暗角呼吸
+  if (G.sanity < 55) {
+    const k = (55 - G.sanity) / 55;
+    ctx.fillStyle = 'rgba(255,255,255,0.5)';
+    const n = Math.floor(90 * k);
+    for (let i = 0; i < n; i++) {
+      ctx.globalAlpha = Math.random() * 0.16 * k;
+      ctx.fillRect(Math.random() * W, Math.random() * H, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+    const vg = ctx.createRadialGradient(W/2, H/2, H * 0.32, W/2, H/2, H * 0.72);
+    vg.addColorStop(0, 'rgba(40,0,0,0)');
+    vg.addColorStop(1, 'rgba(40,0,0,' + 0.5 * k * (0.8 + 0.2 * Math.sin(G.time * 2.4)) + ')');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  }
+  // 边缘幻影
+  if (G.phantom) {
+    const a = G.phantom.a, px = W / 2 + Math.cos(a) * vr * 1.25,
+          py = H / 2 + Math.sin(a) * vr * 1.25;
+    ctx.globalAlpha = 0.5 * Math.min(1, G.phantom.t * 3);
+    ctx.fillStyle = '#050505';
+    ctx.beginPath(); ctx.ellipse(px, py, 13, 26, 0, 0, 6.29); ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  // 切入点方向指示（钥匙标记后 / 靠近时）
+  const edx = wrapDelta(p.x, G.exit.x, G.cols * TILE),
+        edy = wrapDelta(p.y, G.exit.y, G.rows * TILE);
+  const ed = Math.hypot(edx, edy);
+  if (G.exitKnown && ed > vr) {
+    const a = Math.atan2(edy, edx);
+    const ax = W / 2 + Math.cos(a) * 120, ay = H / 2 + Math.sin(a) * 120;
+    ctx.save(); ctx.translate(ax, ay); ctx.rotate(a);
+    ctx.fillStyle = 'rgba(255,233,160,0.9)';
+    ctx.beginPath(); ctx.moveTo(12, 0); ctx.lineTo(-7, -7); ctx.lineTo(-7, 7);
+    ctx.closePath(); ctx.fill(); ctx.restore();
+    text('切入点 ' + Math.round(ed / TILE) + ' 格', ax, ay + 22, 11, '#ffe9a0');
+  }
+}
+function bar(x, y, w, val, color, label) {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)'; rr(x - 2, y - 2, w + 4, 15, 6); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.14)'; rr(x, y, w, 11, 5); ctx.fill();
+  ctx.fillStyle = color; if (val > 0.5) { rr(x, y, w * clamp(val, 0, 100) / 100, 11, 5); ctx.fill(); }
+  text(label + ' ' + Math.ceil(val), x + 6, y + 5.5, 10.5, '#fff', 'left', true);
+}
+function drawHUD() {
+  const L = LEVELS[G.level];
+  ctx.fillStyle = 'rgba(8,7,2,0.55)'; ctx.fillRect(0, 0, W, 86);
+  text(L.name + ' · ' + L.sub, 14, 18, 15, '#ffe9a0', 'left', true);
+  text('◆ ' + G.fragments, W - 92, 18, 15, '#bfe6ff', 'center', true);
+  bar(14, 34, 150, G.sanity, G.sanity < 30 ? '#ff5544' : '#b48ce8', '理智');
+  bar(14, 54, 150, G.hp, '#e86a6a', '生命');
+  bar(196, 34, 118, G.stamina, '#7fd48a', '体力');
+  text('找切入点 ↓层', 255, 60, 11.5, 'rgba(255,255,255,0.75)');
+  // 暂停 / 静音
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.beginPath(); ctx.arc(W - 30, 52, 17, 0, 6.29); ctx.fill();
+  text('⏸', W - 30, 53, 15, '#fff');
+  ctx.beginPath(); ctx.arc(W - 30, 18, 0.1, 0, 6.29); ctx.fill();
+  text(G.muted ? '🔇' : '🔊', W - 30, 18, 15, '#fff');
+  // 小地图（已探索）
+  const ms = 3.4, mw = G.cols * ms, mx = W - mw - 10, my = 92;
+  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(mx - 3, my - 3, mw + 6, G.rows * ms + 6);
+  for (let y = 0; y < G.rows; y++) for (let x = 0; x < G.cols; x++) {
+    if (!G.explored[y * G.cols + x]) continue;
+    ctx.fillStyle = G.grid[y][x] ? 'rgba(200,180,110,0.55)' : 'rgba(255,255,255,0.28)';
+    ctx.fillRect(mx + x * ms, my + y * ms, ms - 0.6, ms - 0.6);
+  }
+  if (G.exitKnown) { ctx.fillStyle = '#ffe9a0';
+    ctx.fillRect(mx + G.exit.tx * ms - 1.5, my + G.exit.ty * ms - 1.5, 6, 6); }
+  ctx.fillStyle = '#7fd4ff';
+  ctx.beginPath(); ctx.arc(mx + G.player.x / TILE * ms, my + G.player.y / TILE * ms, 3, 0, 6.29); ctx.fill();
+  // 背包 4 格
+  for (let i = 0; i < 4; i++) {
+    const x = W / 2 - 104 + i * 54, y = H - 64;
+    ctx.fillStyle = 'rgba(10,9,4,0.72)'; rr(x, y, 48, 48, 10); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,233,160,0.4)'; ctx.lineWidth = 1.5; rr(x, y, 48, 48, 10); ctx.stroke();
+    if (G.backpack[i]) {
+      text(ITEMS[G.backpack[i]].icon, x + 24, y + 19, 21, '#fff');
+      text(ITEMS[G.backpack[i]].name, x + 24, y + 39, 10, '#ffe9a0');
+    } else text('空', x + 24, y + 24, 12, 'rgba(255,255,255,0.3)');
+  }
+  // 摇杆
+  if (G.joy) {
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.beginPath(); ctx.arc(G.joy.ox, G.joy.oy, 52, 0, 6.29); ctx.fill();
+    ctx.fillStyle = 'rgba(255,233,160,0.5)';
+    ctx.beginPath(); ctx.arc(G.joy.ox + G.input.x * 38, G.joy.oy + G.input.y * 38, 24, 0, 6.29); ctx.fill();
+  } else {
+    ctx.fillStyle = 'rgba(255,255,255,0.07)';
+    ctx.beginPath(); ctx.arc(72, H - 150, 52, 0, 6.29); ctx.fill();
+    text('移动', 72, H - 150, 13, 'rgba(255,255,255,0.45)');
+  }
+  // 奔跑键
+  const runOn = G.input.run;
+  ctx.fillStyle = runOn ? 'rgba(255,180,80,0.55)' : 'rgba(255,255,255,0.12)';
+  ctx.beginPath(); ctx.arc(W - 66, H - 150, 40, 0, 6.29); ctx.fill();
+  text('奔跑', W - 66, H - 156, 15, '#fff', 'center', true);
+  text('按住', W - 66, H - 136, 10.5, 'rgba(255,255,255,0.7)');
+  if (G.bannerT > 0) {
+    ctx.globalAlpha = clamp(G.bannerT, 0, 1);
+    text(G.banner, W / 2, 128, 21, '#ffe9a0', 'center', true);
+    ctx.globalAlpha = 1;
+  }
+  if (G.toastT > 0) {
+    ctx.globalAlpha = clamp(G.toastT, 0, 1);
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; rr(36, H - 238, W - 72, 34, 10); ctx.fill();
+    text(G.toast, W / 2, H - 221, 13.5, '#fff2cf');
+    ctx.globalAlpha = 1;
+  }
+}
+function dimPanel() { ctx.fillStyle = 'rgba(4,3,1,0.78)'; ctx.fillRect(0, 0, W, H); }
+function drawPause() {
+  dimPanel();
+  text('暂停', W / 2, 250, 34, '#ffe9a0', 'center', true);
+  text('荧光灯还在响。它没有停。', W / 2, 292, 14, 'rgba(255,255,255,0.7)');
+  menuBtn(W / 2 - 110, 340, 220, 52, '继续探索', true);
+  menuBtn(W / 2 - 110, 408, 220, 52, '重新开始', false);
+  menuBtn(W / 2 - 110, 476, 220, 52, '回到标题', false);
+}
+function menuBtn(x, y, w, h, label, primary) {
+  ctx.fillStyle = primary ? '#c9a83c' : 'rgba(255,255,255,0.12)';
+  rr(x, y, w, h, 14); ctx.fill();
+  text(label, x + w / 2, y + h / 2, 18, primary ? '#241c04' : '#fff2cf', 'center', true);
+}
+function drawUpgrade() {
+  dimPanel();
+  const last = G.level >= 2;
+  text(last ? '墙的另一边是……' : '你穿过了一层墙', W / 2, 168, 27, '#ffe9a0', 'center', true);
+  text('记忆碎片 ◆ ' + G.fragments + ' · 强化消耗 ' + UPGRADE_COST, W / 2, 204, 14, '#bfe6ff');
+  UPGRADES.forEach((u, i) => {
+    const y = 238 + i * 96, afford = G.fragments >= UPGRADE_COST;
+    ctx.fillStyle = afford ? 'rgba(201,168,60,0.20)' : 'rgba(255,255,255,0.06)';
+    rr(48, y, W - 96, 82, 16); ctx.fill();
+    ctx.strokeStyle = afford ? '#c9a83c' : 'rgba(255,255,255,0.2)'; ctx.lineWidth = 2;
+    rr(48, y, W - 96, 82, 16); ctx.stroke();
+    text(u.icon, 92, y + 41, 32, '#fff');
+    text(u.name + '  Lv.' + G.upgrades[u.id], 132, y + 28, 18, '#fff2cf', 'left', true);
+    text(u.desc, 132, y + 54, 13.5, 'rgba(255,255,255,0.75)', 'left');
+  });
+  menuBtn(W / 2 - 110, 540, 220, 50, last ? '推开最后一扇门' : '不强化，继续下沉', false);
+}
+function drawMenu() {
+  const grd = ctx.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0, '#241c06'); grd.addColorStop(0.55, '#171204'); grd.addColorStop(1, '#060503');
+  ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+  // 远处走廊透视
+  ctx.strokeStyle = 'rgba(201,168,60,0.35)'; ctx.lineWidth = 2;
+  for (let i = 0; i < 6; i++) {
+    const s = 1 - i * 0.14, w = 330 * s, h = 430 * s;
+    ctx.strokeRect(W / 2 - w / 2, 300 - h / 2, w, h);
+  }
+  ctx.fillStyle = 'rgba(255,240,190,' + (0.5 + 0.3 * Math.sin(G.time * 7) * (Math.random() < 0.08 ? 0.2 : 1)) + ')';
+  ctx.fillRect(W / 2 - 46, 108, 92, 7);
+  // 笑脸在走廊尽头
+  ctx.fillStyle = '#eef3ff';
+  ctx.beginPath(); ctx.arc(W / 2 - 13, 282, 4, 0, 6.29); ctx.fill();
+  ctx.beginPath(); ctx.arc(W / 2 + 13, 282, 4, 0, 6.29); ctx.fill();
+  ctx.strokeStyle = '#eef3ff'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(W / 2, 292, 17, 0.25, Math.PI - 0.25); ctx.stroke();
+  text('阈限空间', W / 2, 150, 52, '#ffe9a0', 'center', true);
+  text('无 尽 黄 昏', W / 2, 196, 24, '#c9a83c', 'center', true);
+  text('你从现实的地板里掉了进来。', W / 2, 468, 15, 'rgba(255,255,255,0.85)');
+  text('穿过 3 层后室，找到切入点，活着回去。', W / 2, 494, 15, 'rgba(255,255,255,0.85)');
+  text('摇杆移动 · 按住奔跑（会引来窃皮者）', W / 2, 526, 13, 'rgba(255,255,255,0.6)');
+  text('手电照向笑脸可以逼退它 · 杏仁水恢复理智', W / 2, 548, 13, 'rgba(255,255,255,0.6)');
+  const has = !!loadSave();
+  menuBtn(W / 2 - 120, 580, 240, 56, has ? '继续下沉' : '掉 进 去', true);
+  if (has) menuBtn(W / 2 - 120, 650, 240, 48, '重新开始', false);
+}
+function drawEnding() {
+  const escape = G.ending === 'escape';
+  const grd = ctx.createLinearGradient(0, 0, 0, H);
+  if (escape) { grd.addColorStop(0, '#bfe3c8'); grd.addColorStop(1, '#5d8a68'); }
+  else { grd.addColorStop(0, '#171204'); grd.addColorStop(1, '#000'); }
+  ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+  if (escape) {
+    ctx.fillStyle = '#fff7d6'; ctx.beginPath(); ctx.arc(W / 2, 210, 52, 0, 6.29); ctx.fill();
+    text('前厅', W / 2, 330, 44, '#1d3a26', 'center', true);
+    text('草地、阳光、真实的风。', W / 2, 382, 16, '#2c4f36');
+    text('你逃出来了。但偶尔，你还会听见荧光灯的嗡鸣。', W / 2, 410, 13.5, '#2c4f36');
+  } else if (G.ending === 'madness') {
+    text('沉 沦', W / 2, 300, 48, '#c9a83c', 'center', true);
+    text('理智耗尽。你成为了走廊的一部分，', W / 2, 362, 15, 'rgba(255,255,255,0.8)');
+    text('等着下一个掉进来的人。', W / 2, 388, 15, 'rgba(255,255,255,0.8)');
+    ctx.fillStyle = '#eef3ff';
+    ctx.beginPath(); ctx.arc(W / 2 - 14, 470, 4.5, 0, 6.29); ctx.fill();
+    ctx.beginPath(); ctx.arc(W / 2 + 14, 470, 4.5, 0, 6.29); ctx.fill();
+    ctx.strokeStyle = '#eef3ff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(W / 2, 482, 18, 0.25, Math.PI - 0.25); ctx.stroke();
+  } else {
+    text('被 带 走 了', W / 2, 300, 44, '#c9a83c', 'center', true);
+    text('窃皮者穿上了你的样子。', W / 2, 362, 15, 'rgba(255,255,255,0.8)');
+    text('它会替你回家。', W / 2, 388, 15, 'rgba(255,255,255,0.8)');
+  }
+  const c = escape ? '#1d3a26' : 'rgba(255,255,255,0.75)';
+  text('用时 ' + Math.floor(G.stats.time / 60) + ' 分 ' + Math.floor(G.stats.time % 60) + ' 秒'
+       + ' · 碎片 ' + G.stats.frags + ' · 受击 ' + G.stats.hits, W / 2, 548, 14, c);
+  menuBtn(W / 2 - 120, 590, 240, 56, '再掉进去一次', true);
+}
+
+/* ---------- 输入 ---------- */
+function tap(x, y) {
+  ensureAudio(); if (AC && AC.resume) AC.resume();
+  if (G.state === 'menu') {
+    const has = !!loadSave();
+    if (y > 580 && y < 636 && Math.abs(x - W / 2) < 120) {
+      if (has) continueRun(); else newRun(); return;
+    }
+    if (has && y > 650 && y < 698 && Math.abs(x - W / 2) < 120) newRun();
+    return;
+  }
+  if (G.state === 'ending') {
+    if (y > 590 && y < 646 && Math.abs(x - W / 2) < 120) newRun();
+    return;
+  }
+  if (G.state === 'pause') {
+    if (Math.abs(x - W / 2) < 110) {
+      if (y > 340 && y < 392) G.state = 'play';
+      else if (y > 408 && y < 460) newRun();
+      else if (y > 476 && y < 528) { G.state = 'menu'; }
+    }
+    return;
+  }
+  if (G.state === 'upgrade') {
+    for (let i = 0; i < 3; i++) {
+      const yy = 238 + i * 96;
+      if (x > 48 && x < W - 48 && y > yy && y < yy + 82) { chooseUpgrade(UPGRADES[i].id); return; }
+    }
+    if (y > 540 && y < 590 && Math.abs(x - W / 2) < 110) chooseUpgrade(null);
+    return;
+  }
+  if (G.state === 'play') {
+    if (Math.hypot(x - (W - 30), y - 52) < 24) { G.state = 'pause'; return; }
+    if (Math.hypot(x - (W - 30), y - 18) < 22) {
+      G.muted = !G.muted;
+      if (humNodes) humNodes.g.gain.value = G.muted ? 0 : 0.016;
+      return;
+    }
+    for (let i = 0; i < 4; i++) {
+      const bx = W / 2 - 104 + i * 54;
+      if (x > bx && x < bx + 48 && y > H - 64 && y < H - 16) { useItem(i); return; }
+    }
+  }
+}
+function init() {
+  const cv = document.getElementById('cv');
+  ctx = cv.getContext('2d');
+  const fit = () => {
+    const s = Math.min(window.innerWidth / W, window.innerHeight / H);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = W * dpr; cv.height = H * dpr;
+    cv.style.width = W * s + 'px'; cv.style.height = H * s + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+  fit(); window.addEventListener('resize', fit);
+  const pos = e => {
+    const r = cv.getBoundingClientRect();
+    return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H];
+  };
+  const pointers = new Map();
+  cv.addEventListener('pointerdown', e => {
+    const [x, y] = pos(e); pointers.set(e.pointerId, { x, y });
+    ensureAudio(); if (AC && AC.resume) AC.resume();
+    if (G.state === 'play') {
+      if (Math.hypot(x - (W - 66), y - (H - 150)) < 52) { G.input.run = true; pointers.get(e.pointerId).run = true; return; }
+      if (x < W * 0.62 && y > H * 0.42 && !(y > H - 70)) {
+        G.joy = { ox: x, oy: y, id: e.pointerId }; return;
+      }
+    }
+    tap(x, y);
+  });
+  cv.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    const [x, y] = pos(e);
+    if (G.joy && G.joy.id === e.pointerId) {
+      let dx = (x - G.joy.ox) / 46, dy = (y - G.joy.oy) / 46;
+      const m = Math.hypot(dx, dy);
+      if (m > 1) { dx /= m; dy /= m; }
+      G.input.x = dx; G.input.y = dy;
+    }
+  });
+  const release = e => {
+    const rec = pointers.get(e.pointerId); pointers.delete(e.pointerId);
+    if (rec && rec.run) G.input.run = false;
+    if (G.joy && G.joy.id === e.pointerId) { G.joy = null; G.input.x = 0; G.input.y = 0; }
+  };
+  cv.addEventListener('pointerup', release);
+  cv.addEventListener('pointercancel', release);
+  const keys = {};
+  window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; syncKeys(); });
+  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; syncKeys(); });
+  function syncKeys() {
+    if (G.joy) return;
+    G.input.x = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
+    G.input.y = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
+    G.input.run = !!keys['shift'];
+  }
+  let last = performance.now();
+  const frame = now => {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    update(dt); draw();
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+}
+if (typeof document !== 'undefined' && document.getElementById) init();
+
+const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, update, draw, newRun, continueRun,
+  buildLevel, useItem, chooseUpgrade, endGame, genMaze, bfsDist, tileAt, los,
+  loadSave, saveGame, visionR, tap,
+  _setCtx(c) { ctx = c; } };
+</script>
+</body>
+</html>
