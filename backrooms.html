@@ -52,12 +52,21 @@ const UPGRADES = [
   { id: 'perception',icon: '👁️', name: '感知',   desc: '手电视野 +35' },
 ];
 const UPGRADE_COST = 2;
+/* 实体图鉴：首次遭遇弹出卡片，暂停页可查已遭遇/未遭遇 */
+const CODEX = {
+  stealer: { name: '窃皮者', desc: '只追奔跑的人。走路，它就当没看见你。' },
+  smiler:  { name: '笑脸', desc: '黑暗里的眼睛和笑嘴。手电正对它，能把它逼退。' },
+  siren:   { name: '喇叭怪', desc: '头顶双喇叭。声波扫到耳鸣掉理智——躲墙后！' },
+  party:   { name: '派对客', desc: '笑脸面具假装招手。别靠太近，手电照它会迟疑。' },
+  card:    { name: '卡片人', desc: '扁平如纸片。正面盯着它不动，你一背对它就悄悄靠近。' },
+};
 
 const G = {
   state: 'menu', // menu | play | pause | upgrade | ending
   level: 0, time: 0, seed: 1, rng: Math.random,
   grid: [], cols: 0, rows: 0, explored: null,
-  player: null, entities: [], pickups: [], lamps: [], valves: [],
+  player: null, entities: [], pickups: [], lamps: [], valves: [], decor: [], waves: [],
+  seen: {}, codexCard: null,
   exit: null, exitKnown: false,
   sanity: 100, hp: 100, stamina: 100, fragments: 0,
   backpack: [], upgrades: { tolerance: 0, agility: 0, perception: 0 },
@@ -69,6 +78,12 @@ const G = {
 let ctx = null;
 function toast(s) { G.toast = s; G.toastT = 2.6; }
 function banner(s) { G.banner = s; G.bannerT = 3.2; }
+function encounter(kind) { // 首次遭遇：图鉴卡片（不暂停）
+  if (G.seen[kind]) return;
+  G.seen[kind] = 1;
+  G.codexCard = { kind, t: 4.6 };
+  sfx('codex'); saveGame();
+}
 
 /* ---------- 迷宫生成（递归回溯 + 打通环路，保证全图可达） ---------- */
 function genMaze(cols, rows, rng) {
@@ -176,7 +191,8 @@ function buildLevel(level, seed) {
   G.exit = { x: (best[0] + 0.5) * TILE, y: (best[1] + 0.5) * TILE, tx: best[0], ty: best[1] };
   G.exitKnown = false;
   G.player = { x: 1.5 * TILE, y: 1.5 * TILE, r: 13, face: Math.PI / 2,
-               invuln: 0, speedBuff: 0, stepAcc: 0, moving: false, running: false, wasMoving: false };
+               invuln: 0, speedBuff: 0, earRing: 0, stepAcc: 0, moving: false, running: false, wasMoving: false };
+  G.waves = [];
   const used = new Set(['1,1', best[0] + ',' + best[1]]);
   const spots = freeTiles(G.rng, 5, dist, used);
   const take = () => { const s = spots.pop(); if (!s) return null;
@@ -196,6 +212,24 @@ function buildLevel(level, seed) {
     wanderT: 0, cool: 0, ph: G.rng() * 6.28 }); }
   for (let i = 0; i < nSmile; i++) { const p = take(); if (p) G.entities.push({
     kind: 'smiler', x: p.x, y: p.y, r: 16, state: 'lurk', alpha: 1, ph: G.rng() * 6.28 }); }
+  // 喇叭怪（Level 1/2 各 1）：周期警报声波，躲墙后可避
+  if (level >= 1) { const p = take(); if (p) G.entities.push({
+    kind: 'siren', x: p.x, y: p.y, r: 14, phase: 'idle', phaseT: 3 + G.rng() * 3,
+    dir: G.rng() * 6.28, wanderT: 0, ph: G.rng() * 6.28 }); }
+  // 派对角落（Level 0/1）：派对桌+气球+3 名派对客成群
+  G.decor = [];
+  if (level <= 1) { const a = take(); if (a) {
+    G.decor.push({ kind: 'partyTable', x: a.x, y: a.y, ph: G.rng() * 6.28 });
+    for (let i = 0; i < 3; i++) {
+      const ang = i * 2.09 + G.rng() * 0.8;
+      let ex = a.x + Math.cos(ang) * 52, ey = a.y + Math.sin(ang) * 52;
+      if (collide(ex, ey, 14)) { ex = a.x; ey = a.y; }
+      G.entities.push({ kind: 'party', x: ex, y: ey, r: 14, homeX: ex, homeY: ey,
+        state: 'party', cool: 0, ph: G.rng() * 6.28, hue: i });
+    } } }
+  // 卡片人（Level 1/2 各 2）：背对时移动，正面盯着静止
+  if (level >= 1) for (let i = 0; i < 2; i++) { const p = take(); if (p) G.entities.push({
+    kind: 'card', x: p.x, y: p.y, r: 12, state: 'stalk', cool: 0, flat: 0, ph: G.rng() * 6.28 }); }
   G.explored = new Uint8Array(L.cols * L.rows);
   banner(L.name);
   toast(L.desc);
@@ -223,7 +257,7 @@ function saveGame() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({
     seed: G.seed, level: G.level, sanity: G.sanity, hp: G.hp,
     fragments: G.fragments, backpack: G.backpack, upgrades: G.upgrades,
-    stats: G.stats })); } catch (e) {}
+    stats: G.stats, seen: G.seen })); } catch (e) {}
 }
 function loadSave() {
   try { const s = localStorage.getItem(SAVE_KEY);
@@ -234,6 +268,7 @@ function continueRun() {
   G.seed = s.seed; G.sanity = s.sanity; G.hp = s.hp; G.fragments = s.fragments;
   G.backpack = s.backpack || []; G.upgrades = s.upgrades;
   G.stats = s.stats || { time: 0, frags: 0, hits: 0 };
+  G.seen = s.seen || {}; // 旧存档无图鉴字段时兼容
   buildLevel(clamp(s.level, 0, 2), G.seed);
   G.state = 'play'; G.started = true;
   return true;
@@ -287,6 +322,7 @@ function update(dt) {
     p.face = Math.atan2(G.input.y, G.input.x);
     let sp = (wantRun ? 208 : 138) * (1 + G.upgrades.agility * 0.10);
     if (p.speedBuff > 0) sp *= 1.18;
+    if (p.earRing > 0) sp *= 0.55; // 喇叭怪声波耳鸣减速
     const s = Math.min(1, mag);
     moveEntity(p, G.input.x / (mag || 1) * sp * s * dt,
                   G.input.y / (mag || 1) * sp * s * dt);
@@ -297,7 +333,9 @@ function update(dt) {
   }
   p.wasMoving = p.moving;
   if (p.speedBuff > 0) p.speedBuff -= dt;
+  if (p.earRing > 0) p.earRing -= dt;
   if (p.invuln > 0) p.invuln -= dt;
+  if (G.codexCard) { G.codexCard.t -= dt; if (G.codexCard.t <= 0) G.codexCard = null; }
   // 体力
   if (wantRun) G.stamina = clamp(G.stamina - (L.heat ? 36 : 18) * dt, 0, 100);
   else G.stamina = clamp(G.stamina + (p.moving ? 8 : 15) * dt, 0, 100);
@@ -356,14 +394,35 @@ function update(dt) {
   else if (G.hp <= 0) endGame('taken');
 }
 
+function angleDiff(a, b) { // a-b 归一到 [-π,π]
+  let d = (a - b) % 6.283; if (d > 3.142) d -= 6.283; if (d < -3.142) d += 6.283; return d;
+}
 function updateEntities(dt) {
   const p = G.player, MW = G.cols * TILE, MH = G.rows * TILE;
+  // 喇叭怪声波圈扩散：圈扫过玩家且无墙遮挡才命中（躲墙后可避）
+  for (let i = G.waves.length - 1; i >= 0; i--) {
+    const w = G.waves[i], prev = w.r;
+    w.r += 265 * dt;
+    const dx = wrapDelta(w.x, p.x, MW), dy = wrapDelta(w.y, p.y, MH);
+    const d = Math.hypot(dx, dy);
+    if (!w.hit && prev < d && w.r >= d && d < w.maxR) {
+      w.hit = true;
+      if (los(w.x, w.y, w.x + dx, w.y + dy)) {
+        G.sanity = clamp(G.sanity - w.dmg, 0, 100);
+        p.earRing = 2.2; G.shake = Math.max(G.shake, 4); G.stats.hits++;
+        toast('警报声波扫过耳膜——理智 -' + w.dmg + '，耳鸣减速！');
+        sfx('sirenHit'); saveGame();
+      } else toast('声波被墙挡住了。');
+    }
+    if (w.r > w.maxR) G.waves.splice(i, 1);
+  }
   for (const e of G.entities) {
     const dx = wrapDelta(e.x, p.x, MW), dy = wrapDelta(e.y, p.y, MH);
     const d = Math.hypot(dx, dy);
     if (e.kind === 'stealer') {
       if (e.cool > 0) e.cool -= dt;
       const sees = d < 270 && los(e.x, e.y, e.x + dx, e.y + dy);
+      if (d < visionR() && los(p.x, p.y, p.x - dx, p.y - dy)) encounter('stealer');
       if (e.cool <= 0 && sees && p.running) e.state = 'chase';
       else if (!sees || d > 340 || !p.running) { if (e.state === 'chase' && d > 200) e.state = 'wander'; }
       if (e.state === 'chase') {
@@ -382,7 +441,77 @@ function updateEntities(dt) {
         moveEntity(e, Math.cos(e.dir) * 52 * dt, Math.sin(e.dir) * 52 * dt);
         if (Math.abs(e.x - ox) + Math.abs(e.y - oy) < 0.1) e.dir += 2.2;
       }
+    } else if (e.kind === 'siren') {
+      if (d < 400 && los(p.x, p.y, p.x - dx, p.y - dy)) encounter('siren');
+      e.phaseT -= dt;
+      if (e.phase === 'idle') {
+        e.wanderT -= dt;
+        if (e.wanderT <= 0) { e.wanderT = 2 + G.rng() * 2.5; e.dir = G.rng() * 6.28; }
+        const ox = e.x, oy = e.y;
+        moveEntity(e, Math.cos(e.dir) * 36 * dt, Math.sin(e.dir) * 36 * dt);
+        if (Math.abs(e.x - ox) + Math.abs(e.y - oy) < 0.1) e.dir += 2.4;
+        if (e.phaseT <= 0) { e.phase = 'warn'; e.phaseT = 0.85; sfx('sirenWarn'); }
+      } else if (e.phase === 'warn') {
+        if (e.phaseT <= 0) {
+          e.phase = 'idle'; e.phaseT = 5.5 + G.rng() * 2.5;
+          G.waves.push({ x: e.x, y: e.y, r: 8, maxR: 345,
+                         dmg: G.level >= 2 ? 14 : 12, hit: false });
+          sfx('siren');
+        }
+      }
+    } else if (e.kind === 'party') {
+      const seesP = d < 240 && los(e.x, e.y, e.x + dx, e.y + dy);
+      if (d < visionR() && los(p.x, p.y, p.x - dx, p.y - dy)) encounter('party');
+      if (e.cool > 0) e.cool -= dt;
+      // 手电正照：迟疑减速
+      const daP = Math.abs(angleDiff(Math.atan2(-dy, -dx), p.face));
+      const litP = d < visionR() * 0.95 && daP < 0.62 && los(p.x, p.y, p.x - dx, p.y - dy);
+      e.lit = litP;
+      if (e.state === 'party' && seesP && d < 200) e.state = 'greet'; // 假装友好招手
+      if (e.state === 'greet' && d < 82 && e.cool <= 0) {
+        e.state = 'chase'; sfx('party'); toast('派对客的笑脸裂开了——它扑过来了！');
+      }
+      if (e.state === 'chase') {
+        if (d > 300 || !seesP && d > 190) e.state = 'return';
+        else {
+          const sp = 186 * (litP ? 0.42 : 1);
+          moveEntity(e, dx / (d || 1) * sp * dt, dy / (d || 1) * sp * dt);
+          if (d < 30 && p.invuln <= 0) {
+            G.sanity = clamp(G.sanity - 18, 0, 100);
+            p.invuln = 1.6; G.shake = 6; G.stats.hits++;
+            e.state = 'return'; e.cool = 4;
+            toast('派对客抓住了你，笑声灌进耳朵——理智 -18'); sfx('partyHit'); saveGame();
+          }
+        }
+      } else if (e.state === 'return') {
+        const hx = wrapDelta(e.x, e.homeX, MW), hy = wrapDelta(e.y, e.homeY, MH);
+        const hd = Math.hypot(hx, hy);
+        if (hd < 12) e.state = 'party';
+        else moveEntity(e, hx / hd * 120 * dt, hy / hd * 120 * dt);
+      } else if (e.state === 'greet' && (d > 260 || !seesP)) e.state = 'return';
+    } else if (e.kind === 'card') {
+      // 玩家是否正盯着它（正面静止显形，背对/余光时悄悄靠近）
+      const daC = Math.abs(angleDiff(Math.atan2(-dy, -dx), p.face));
+      const watched = d < visionR() * 1.2 && daC < 0.75 && los(p.x, p.y, p.x - dx, p.y - dy);
+      e.watched = watched;
+      e.flat += ((watched ? 0 : 1) - e.flat) * Math.min(1, dt * 7); // 0=正面显形 1=侧身成线
+      if (watched && d < visionR()) encounter('card');
+      if (e.cool > 0) e.cool -= dt;
+      if (e.state === 'retreat') {
+        moveEntity(e, -dx / (d || 1) * 135 * dt, -dy / (d || 1) * 135 * dt);
+        if (e.cool <= 0) e.state = 'stalk';
+      } else if (!watched && d < 540 && d > 24) {
+        const sp = G.level >= 2 ? 66 : 57;
+        moveEntity(e, dx / (d || 1) * sp * dt, dy / (d || 1) * sp * dt);
+      }
+      if (d < 28 && e.state !== 'retreat' && p.invuln <= 0) {
+        G.hp = clamp(G.hp - 15, 0, 100); G.sanity = clamp(G.sanity - 6, 0, 100);
+        p.invuln = 1.6; G.shake = 6; G.stats.hits++;
+        e.state = 'retreat'; e.cool = 2.6;
+        toast('纸片一样的手划破了你——生命 -15'); sfx('paper'); saveGame();
+      }
     } else { // smiler
+      if (d < visionR() && los(p.x, p.y, p.x - dx, p.y - dy)) encounter('smiler');
       // 手电正面照射会把它逼退消散（过一会儿在别处重新凝聚）
       const angTo = Math.atan2(-dy, -dx); // 玩家->笑脸方向
       let da = Math.abs(((angTo - p.face) % 6.283 + 9.425) % 6.283 - 3.142);
@@ -453,6 +582,16 @@ function sfx(name) {
   else if (name === 'escape') [523, 659, 784, 1046].forEach((f, i) =>
     setTimeout(() => tone(f, 0.5, 'triangle', 0.08), i * 160));
   else if (name === 'doom') tone(160, 1.6, 'sawtooth', 0.09, 40);
+  else if (name === 'codex') { tone(880, 0.14, 'sine', 0.05); tone(1174, 0.2, 'sine', 0.04); }
+  else if (name === 'sirenWarn') tone(520, 0.8, 'sawtooth', 0.035, 940); // 警报爬升
+  else if (name === 'siren') { // 双音警报+广播杂音
+    tone(740, 0.55, 'square', 0.05, 980); tone(493, 0.55, 'square', 0.035, 654);
+    noiseHit(0.5, 0.05, 1800); }
+  else if (name === 'sirenHit') tone(3200, 1.4, 'sine', 0.045, 2900); // 耳鸣
+  else if (name === 'party') [784, 988, 1175, 988].forEach((f, i) => // 走调的派对小调
+    setTimeout(() => tone(f * 0.94, 0.22, 'triangle', 0.06, f * 0.8), i * 110));
+  else if (name === 'partyHit') { tone(1175, 0.5, 'triangle', 0.08, 392); noiseHit(0.3, 0.08, 2600); }
+  else if (name === 'paper') noiseHit(0.22, 0.14, 4200); // 纸片撕裂
 }
 
 /* ---------- 绘制 ---------- */
@@ -547,6 +686,38 @@ function drawWorld() {
     ctx.fillRect(sx - 2, sy - 24, 4, 48);
     text('切入点', sx, sy - 38, 12, '#ffe9a0', 'center', true);
   }
+  // 派对角落装饰：桌子、蛋糕、气球、彩带
+  for (const dc of G.decor) {
+    const [sx, sy] = scr(dc.x, dc.y);
+    if (sx < -90 || sx > W + 90 || sy < -90 || sy > H + 90) continue;
+    const cols = ['#ff6b9d', '#ffd93d', '#6bcbff', '#95e06c', '#c39bff'];
+    for (let i = 0; i < 14; i++) { // 地面彩纸屑
+      const a = i * 2.4 + dc.ph, r = 26 + (i % 5) * 9;
+      ctx.fillStyle = cols[i % 5]; ctx.globalAlpha = 0.75;
+      ctx.fillRect(sx + Math.cos(a) * r, sy + Math.sin(a) * r * 0.7, 4, 2.4);
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.beginPath(); ctx.ellipse(sx, sy + 14, 34, 10, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#f3e9d2'; // 桌布
+    ctx.beginPath(); ctx.ellipse(sx, sy, 36, 22, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = '#e5d3ae';
+    ctx.beginPath(); ctx.ellipse(sx, sy + 3, 36, 20, 0, 0, 3.15); ctx.fill();
+    ctx.fillStyle = '#fff'; rr(sx - 13, sy - 12, 26, 12, 3); ctx.fill(); // 蛋糕
+    ctx.fillStyle = '#ff8fab'; rr(sx - 13, sy - 12, 26, 5, 3); ctx.fill();
+    ctx.fillStyle = '#ff4757';
+    ctx.beginPath(); ctx.arc(sx, sy - 15, 3.4, 0, 6.29); ctx.fill();
+    for (let i = 0; i < 4; i++) { // 气球
+      const bx = sx + (i - 1.5) * 26, by = sy - 46 - Math.sin(G.time * 1.6 + i * 1.7 + dc.ph) * 4;
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(bx, by + 13);
+      ctx.quadraticCurveTo(bx + 4, by + 28, sx + (i - 1.5) * 12, sy - 6); ctx.stroke();
+      ctx.fillStyle = cols[i];
+      ctx.beginPath(); ctx.ellipse(bx, by, 10, 13, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.beginPath(); ctx.ellipse(bx - 3.5, by - 4.5, 3, 4.5, -0.5, 0, 6.29); ctx.fill();
+    }
+  }
   // 拾取物
   for (const it of G.pickups) {
     const [sx, sy] = scr(it.x, it.y);
@@ -579,6 +750,106 @@ function drawWorld() {
       ctx.fillStyle = 'rgba(60,35,25,0.85)'; // 无五官的脸，只有一道缝
       ctx.fillRect(sx - 1.5, sy - 12 + wob * 0.4, 3, 13);
       if (e.state === 'chase') text('!', sx, sy - 34, 20, '#ff5544', 'center', true);
+    } else if (e.kind === 'siren') {
+      // 高瘦身影 + 头顶双喇叭
+      const sway = Math.sin(G.time * 1.4 + e.ph) * 2.5;
+      const warn = e.phase === 'warn';
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 30, 16, 6, 0, 0, 6.29); ctx.fill();
+      ctx.strokeStyle = '#3a2f28'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(sx - 3, sy + 2); ctx.lineTo(sx - 8, sy + 30); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sx + 3, sy + 2); ctx.lineTo(sx + 9, sy + 30); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sx - 4 + sway, sy - 22); ctx.lineTo(sx - 17, sy + 8); ctx.stroke(); // 长臂
+      ctx.beginPath(); ctx.moveTo(sx + 4 + sway, sy - 22); ctx.lineTo(sx + 18, sy + 8); ctx.stroke();
+      ctx.fillStyle = '#4a3a30'; // 干瘦躯干
+      ctx.beginPath(); ctx.ellipse(sx + sway, sy - 10, 8, 19, 0, 0, 6.29); ctx.fill();
+      ctx.strokeStyle = '#5d4a3a'; ctx.lineWidth = 3.4; // 肋骨纹
+      for (let i = 0; i < 3; i++) { ctx.beginPath();
+        ctx.arc(sx + sway, sy - 18 + i * 8, 6.5, 0.3, 2.85); ctx.stroke(); }
+      const hx = sx + sway, hy = sy - 34;
+      ctx.strokeStyle = '#3a2f28'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(hx, hy + 6); ctx.lineTo(hx, sy - 26); ctx.stroke(); // 脖子
+      for (const sgn of [-1, 1]) { // 双喇叭
+        const mx = hx + sgn * 21, my = hy - 4;
+        ctx.fillStyle = warn ? '#a33b2e' : '#7a6a55';
+        ctx.beginPath();
+        ctx.moveTo(hx + sgn * 3, hy - 1); ctx.lineTo(mx, my - 12); ctx.lineTo(mx, my + 12);
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = warn ? '#ff6b4a' : '#57493a';
+        ctx.beginPath(); ctx.ellipse(mx, my, 4.5, 12, 0, 0, 6.29); ctx.fill();
+        ctx.fillStyle = warn ? 'rgba(255,120,80,0.85)' : 'rgba(20,14,10,0.9)';
+        ctx.beginPath(); ctx.ellipse(mx, my, 2.6, 8.5, 0, 0, 6.29); ctx.fill();
+      }
+      if (warn) { // 预警圈
+        ctx.strokeStyle = 'rgba(255,90,60,' + (0.45 + 0.4 * Math.sin(G.time * 16)) + ')';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath(); ctx.arc(sx, sy - 8, 34 + Math.sin(G.time * 16) * 4, 0, 6.29); ctx.stroke();
+        text('!', sx, sy - 62, 20, '#ff6b4a', 'center', true);
+      }
+    } else if (e.kind === 'party') {
+      const bob = Math.sin(G.time * (e.state === 'chase' ? 11 : 3.4) + e.ph) * 2.4;
+      const cols = ['#ff6b9d', '#ffd93d', '#6bcbff'];
+      ctx.fillStyle = 'rgba(0,0,0,0.4)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 19, 14, 5.5, 0, 0, 6.29); ctx.fill();
+      ctx.fillStyle = cols[e.hue % 3]; // 彩色外套
+      ctx.beginPath(); ctx.ellipse(sx, sy + 7 + bob * 0.4, 12.5, 14, 0, 0, 6.29); ctx.fill();
+      ctx.strokeStyle = cols[(e.hue + 1) % 3]; ctx.lineWidth = 4.6; ctx.lineCap = 'round';
+      if (e.state === 'greet' || e.state === 'party') { // 招手
+        const wa = -2.2 + Math.sin(G.time * 7 + e.ph) * 0.55;
+        ctx.beginPath(); ctx.moveTo(sx + 9, sy + 2 + bob * 0.4);
+        ctx.lineTo(sx + 9 + Math.cos(wa) * 17, sy + 2 + Math.sin(wa) * 17); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(sx - 9, sy + 2 + bob * 0.4);
+        ctx.lineTo(sx - 16, sy + 13); ctx.stroke();
+      } else { // 追逐双臂前伸
+        ctx.beginPath(); ctx.moveTo(sx - 9, sy + 2); ctx.lineTo(sx - 19, sy - 6 + bob); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(sx + 9, sy + 2); ctx.lineTo(sx + 19, sy - 6 - bob); ctx.stroke();
+      }
+      ctx.fillStyle = '#ffd93d'; // 黄色笑脸面具
+      ctx.beginPath(); ctx.arc(sx, sy - 11 + bob * 0.4, 11.5, 0, 6.29); ctx.fill();
+      ctx.strokeStyle = '#c9a227'; ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(sx, sy - 11 + bob * 0.4, 11.5, 0, 6.29); ctx.stroke();
+      ctx.fillStyle = '#26221a';
+      ctx.beginPath(); ctx.arc(sx - 4.2, sy - 14 + bob * 0.4, 1.9, 0, 6.29); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx + 4.2, sy - 14 + bob * 0.4, 1.9, 0, 6.29); ctx.fill();
+      ctx.strokeStyle = '#26221a'; ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(sx, sy - 10 + bob * 0.4, 6.8, 0.3, Math.PI - 0.3); ctx.stroke();
+      // 派对帽
+      ctx.fillStyle = cols[(e.hue + 2) % 3];
+      ctx.beginPath(); ctx.moveTo(sx - 8, sy - 20 + bob * 0.4);
+      ctx.lineTo(sx + 8, sy - 20 + bob * 0.4); ctx.lineTo(sx + 2, sy - 38 + bob * 0.4);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(sx + 2, sy - 39 + bob * 0.4, 3.6, 0, 6.29); ctx.fill();
+      if (e.lit && e.state === 'chase') text('…', sx, sy - 50, 16, '#ffe9a0', 'center', true);
+    } else if (e.kind === 'card') {
+      // 扁平纸片人：flat 0=正面显形 1=侧身只剩一条线
+      const wdt = 3 + (1 - e.flat) * 25, hgt = 46;
+      const tilt = Math.sin(G.time * 2 + e.ph) * 0.05 * (1 - e.flat);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.beginPath(); ctx.ellipse(sx, sy + 24, Math.max(3, wdt * 0.6), 4.5, 0, 0, 6.29); ctx.fill();
+      ctx.save(); ctx.translate(sx, sy); ctx.rotate(tilt);
+      ctx.fillStyle = '#e9e4d8';
+      rr(-wdt / 2, -hgt / 2, wdt, hgt, 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(90,80,60,0.8)'; ctx.lineWidth = 1.6;
+      rr(-wdt / 2, -hgt / 2, wdt, hgt, 2); ctx.stroke();
+      if (wdt > 13) { // 正面才看得清的画上去的五官与西装
+        ctx.fillStyle = '#2b2b30';
+        ctx.beginPath(); ctx.arc(-5.5, -13, 2, 0, 6.29); ctx.fill();
+        ctx.beginPath(); ctx.arc(5.5, -13, 2, 0, 6.29); ctx.fill();
+        ctx.strokeStyle = '#2b2b30'; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.moveTo(-4.5, -4); ctx.lineTo(4.5, -4); ctx.stroke(); // 一字嘴
+        ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 21); ctx.stroke();
+        ctx.fillStyle = '#b03a3a'; // 红领带
+        ctx.beginPath(); ctx.moveTo(0, 1); ctx.lineTo(-3.4, 8); ctx.lineTo(0, 17);
+        ctx.lineTo(3.4, 8); ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = 'rgba(43,43,48,0.65)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(-wdt / 2 + 2, 2); ctx.lineTo(-wdt / 2 + 2, 17); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(wdt / 2 - 2, 2); ctx.lineTo(wdt / 2 - 2, 17); ctx.stroke();
+      } else { // 侧身：一道纸边
+        ctx.fillStyle = 'rgba(120,105,80,0.9)';
+        ctx.fillRect(-1, -hgt / 2, 2, hgt);
+      }
+      ctx.restore();
     } else {
       ctx.globalAlpha = e.alpha;
       ctx.fillStyle = 'rgba(5,5,10,0.88)';
@@ -641,6 +912,17 @@ function drawWorld() {
       ctx.beginPath(); ctx.arc(sx, sy + 2, 10, 0.25, Math.PI - 0.25); ctx.stroke();
       ctx.globalAlpha = 1;
     }
+  }
+  // 喇叭怪声波圈（穿透黑暗可见，方便判断躲墙时机）
+  for (const w of G.waves) {
+    const [sx, sy] = scr(w.x, w.y);
+    const fade = 1 - w.r / w.maxR;
+    ctx.strokeStyle = 'rgba(255,110,70,' + (0.25 + 0.6 * fade) + ')';
+    ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(sx, sy, w.r, 0, 6.29); ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,220,190,' + (0.2 + 0.45 * fade) + ')';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(sx, sy, Math.max(1, w.r - 9), 0, 6.29); ctx.stroke();
   }
   // 理智低：噪声 + 暗角呼吸
   if (G.sanity < 55) {
@@ -751,15 +1033,37 @@ function drawHUD() {
     text(G.toast, W / 2, H - 221, 13.5, '#fff2cf');
     ctx.globalAlpha = 1;
   }
+  if (G.player.earRing > 0) { // 耳鸣状态
+    ctx.globalAlpha = 0.55 + 0.45 * Math.sin(G.time * 18);
+    text('〰 耳鸣中 · 移速下降', W / 2, 104, 13, '#ffb59a', 'center', true);
+    ctx.globalAlpha = 1;
+  }
+  if (G.codexCard) { // 首次遭遇图鉴卡（不暂停）
+    const c = CODEX[G.codexCard.kind];
+    ctx.globalAlpha = clamp(G.codexCard.t, 0, 1);
+    ctx.fillStyle = 'rgba(16,13,4,0.88)'; rr(30, H - 332, W - 60, 78, 14); ctx.fill();
+    ctx.strokeStyle = '#c9a83c'; ctx.lineWidth = 2; rr(30, H - 332, W - 60, 78, 14); ctx.stroke();
+    text('图鉴 · 新实体', 48, H - 312, 11.5, '#c9a83c', 'left', true);
+    text(c.name, 48, H - 288, 20, '#ffe9a0', 'left', true);
+    text(c.desc, 48, H - 264, 12.5, 'rgba(255,255,255,0.88)', 'left');
+    ctx.globalAlpha = 1;
+  }
 }
 function dimPanel() { ctx.fillStyle = 'rgba(4,3,1,0.78)'; ctx.fillRect(0, 0, W, H); }
 function drawPause() {
   dimPanel();
-  text('暂停', W / 2, 250, 34, '#ffe9a0', 'center', true);
-  text('荧光灯还在响。它没有停。', W / 2, 292, 14, 'rgba(255,255,255,0.7)');
-  menuBtn(W / 2 - 110, 340, 220, 52, '继续探索', true);
-  menuBtn(W / 2 - 110, 408, 220, 52, '重新开始', false);
-  menuBtn(W / 2 - 110, 476, 220, 52, '回到标题', false);
+  text('暂停', W / 2, 150, 34, '#ffe9a0', 'center', true);
+  text('荧光灯还在响。它没有停。', W / 2, 188, 14, 'rgba(255,255,255,0.7)');
+  text('— 实体图鉴 —', W / 2, 228, 15, '#c9a83c', 'center', true);
+  Object.keys(CODEX).forEach((k, i) => {
+    const y = 258 + i * 34, got = G.seen[k];
+    text(got ? CODEX[k].name : '？？？', 52, y, 15,
+         got ? '#ffe9a0' : 'rgba(255,255,255,0.4)', 'left', true);
+    if (got) text(CODEX[k].desc, 128, y, 11.5, 'rgba(255,255,255,0.78)', 'left');
+  });
+  menuBtn(W / 2 - 110, 446, 220, 52, '继续探索', true);
+  menuBtn(W / 2 - 110, 512, 220, 52, '重新开始', false);
+  menuBtn(W / 2 - 110, 578, 220, 52, '回到标题', false);
 }
 function menuBtn(x, y, w, h, label, primary) {
   ctx.fillStyle = primary ? '#c9a83c' : 'rgba(255,255,255,0.12)';
@@ -806,7 +1110,7 @@ function drawMenu() {
   text('你从现实的地板里掉了进来。', W / 2, 468, 15, 'rgba(255,255,255,0.85)');
   text('穿过 3 层后室，找到切入点，活着回去。', W / 2, 494, 15, 'rgba(255,255,255,0.85)');
   text('摇杆移动 · 按住奔跑（会引来窃皮者）', W / 2, 526, 13, 'rgba(255,255,255,0.6)');
-  text('手电照向笑脸可以逼退它 · 杏仁水恢复理智', W / 2, 548, 13, 'rgba(255,255,255,0.6)');
+  text('手电照笑脸/派对客 · 声波躲墙后 · 别背对卡片人', W / 2, 548, 13, 'rgba(255,255,255,0.6)');
   const has = !!loadSave();
   menuBtn(W / 2 - 120, 580, 240, 56, has ? '继续下沉' : '掉 进 去', true);
   if (has) menuBtn(W / 2 - 120, 650, 240, 48, '重新开始', false);
@@ -859,9 +1163,9 @@ function tap(x, y) {
   }
   if (G.state === 'pause') {
     if (Math.abs(x - W / 2) < 110) {
-      if (y > 340 && y < 392) G.state = 'play';
-      else if (y > 408 && y < 460) newRun();
-      else if (y > 476 && y < 528) { G.state = 'menu'; }
+      if (y > 446 && y < 498) G.state = 'play';
+      else if (y > 512 && y < 564) newRun();
+      else if (y > 578 && y < 630) { G.state = 'menu'; }
     }
     return;
   }
@@ -949,7 +1253,7 @@ function init() {
 }
 if (typeof document !== 'undefined' && document.getElementById) init();
 
-const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, update, draw, newRun, continueRun,
+const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, CODEX, update, draw, newRun, continueRun,
   buildLevel, useItem, chooseUpgrade, endGame, genMaze, bfsDist, tileAt, los,
   loadSave, saveGame, visionR, tap,
   _setCtx(c) { ctx = c; } };
