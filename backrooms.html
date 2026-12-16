@@ -73,7 +73,7 @@ const G = {
   input: { x: 0, y: 0, run: false }, joy: null,
   toast: '', toastT: 0, banner: '', bannerT: 0,
   ending: '', flicker: 1, phantom: null, phantomT: 6, shake: 0,
-  muted: false, started: false, stats: { time: 0, frags: 0, hits: 0 },
+  muted: false, musicMode: 'auto', started: false, stats: { time: 0, frags: 0, hits: 0 },
 };
 let ctx = null;
 function toast(s) { G.toast = s; G.toastT = 2.6; }
@@ -233,6 +233,7 @@ function buildLevel(level, seed) {
   G.explored = new Uint8Array(L.cols * L.rows);
   banner(L.name);
   toast(L.desc);
+  syncMusic();
 }
 function newRun(seed) {
   G.seed = seed || (Date.now() % 100000);
@@ -257,7 +258,7 @@ function saveGame() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({
     seed: G.seed, level: G.level, sanity: G.sanity, hp: G.hp,
     fragments: G.fragments, backpack: G.backpack, upgrades: G.upgrades,
-    stats: G.stats, seen: G.seen })); } catch (e) {}
+    stats: G.stats, seen: G.seen, musicMode: G.musicMode })); } catch (e) {}
 }
 function loadSave() {
   try { const s = localStorage.getItem(SAVE_KEY);
@@ -269,6 +270,7 @@ function continueRun() {
   G.backpack = s.backpack || []; G.upgrades = s.upgrades;
   G.stats = s.stats || { time: 0, frags: 0, hits: 0 };
   G.seen = s.seen || {}; // 旧存档无图鉴字段时兼容
+  if (s.musicMode) G.musicMode = s.musicMode;
   buildLevel(clamp(s.level, 0, 2), G.seed);
   G.state = 'play'; G.started = true;
   return true;
@@ -306,6 +308,7 @@ function endGame(kind) {
 /* ---------- 主更新 ---------- */
 function update(dt) {
   G.time += dt;
+  musicTick();
   if (G.toastT > 0) G.toastT -= dt;
   if (G.bannerT > 0) G.bannerT -= dt;
   if (G.state !== 'play') return;
@@ -537,8 +540,189 @@ function updateEntities(dt) {
   }
 }
 
-/* ---------- 音频：低频嗡鸣 + 脚步 + 合成音效 ---------- */
+
 let AC = null, humNodes = null;
+/* ---------- 后室氛围音乐：3 首 Web Audio 合成曲目 ----------
+   Level0《黄色梦境》走调音乐盒/商场钢琴 + 荧光灯嗡鸣
+   Level1《混凝土雨》低频合成垫 + 远处滴水 + 金属回响
+   Level2《管道心跳》心跳脉冲 + 蒸汽嘶声 + 不协和弦乐长音
+   步进音序器循环（64 步），切层交叉淡化，音量克制不盖音效。 */
+const TRACKS = [
+  { id: 0, name: '黄色梦境', level: 0, bpm: 72, loop: 64, vol: 0.9,
+    desc: '走调的商场音乐盒，怀旧而不安',
+    melody: { 0:76, 4:79, 8:84, 12:83, 16:81, 20:79, 24:76, 28:74,
+              32:72, 36:76, 40:79, 44:78, 48:76, 52:74, 56:71, 60:72 }, // 44 步 F# 是故意走调
+    chords: [[0,[48,55,59,64],16],[16,[45,52,57,60],16],
+             [32,[41,48,53,57],16],[48,[43,50,55,59],16]],
+    fx: [] },
+  { id: 1, name: '混凝土雨', level: 1, bpm: 60, loop: 64, vol: 0.9,
+    desc: '低频合成垫、滴水与金属回响',
+    melody: {},
+    chords: [[0,[38,45,50,53],16],[16,[34,41,46,50],16],
+             [32,[43,50,55,58],16],[48,[33,40,45,49],16]],
+    fx: [[7,'drip'],[19,'drip'],[28,'metal'],[34,'drip'],[47,'drip'],[58,'metal']] },
+  { id: 2, name: '管道心跳', level: 2, bpm: 84, loop: 64, vol: 0.95,
+    desc: '心跳脉冲、蒸汽与不协和弦乐',
+    melody: {},
+    chords: [[0,[38,44,50,51],32],[32,[36,43,49,50],32]], // 小二度摩擦的弦乐长音
+    fx: [[0,'heart'],[2,'heart'],[8,'heart'],[10,'heart'],[16,'heart'],[18,'heart'],
+         [24,'heart'],[26,'heart'],[32,'heart'],[34,'heart'],[40,'heart'],[42,'heart'],
+         [48,'heart'],[50,'heart'],[56,'heart'],[58,'heart'],
+         [14,'steam'],[46,'steam']] },
+];
+const MUSIC_MODES = ['auto', '0', '1', '2', 'off'];
+const MUS = { current: -1, step: 0, nextT: 0, bus: null, master: null, timer: null };
+function resolveTrack(mode, level) { // auto 跟随层级，单曲固定，off 无音乐
+  if (mode === 'off') return -1;
+  if (mode === 'auto') return clamp(level, 0, 2);
+  const n = parseInt(mode, 10);
+  return (n >= 0 && n <= 2) ? n : clamp(level, 0, 2);
+}
+function musicWarp() { // 理智越低，音乐越走调、越慢
+  const low = clamp((50 - G.sanity) / 50, 0, 1);
+  return { detune: -65 * low, tempo: 1 - 0.12 * low };
+}
+function musicState() {
+  const w = musicWarp();
+  return { mode: G.musicMode, current: MUS.current,
+    name: MUS.current >= 0 ? TRACKS[MUS.current].name : '关',
+    muted: G.muted, detune: w.detune, tempo: w.tempo };
+}
+function setMusicMode(mode) {
+  if (!MUSIC_MODES.includes(String(mode))) return false;
+  G.musicMode = String(mode);
+  try { localStorage.setItem('backrooms_music', G.musicMode); } catch (e) {}
+  syncMusic();
+  return true;
+}
+function loadMusicMode() {
+  try { const m = localStorage.getItem('backrooms_music');
+    if (m && MUSIC_MODES.includes(m)) G.musicMode = m; } catch (e) {}
+  return G.musicMode;
+}
+function syncMusic() { // 期望曲目变化时交叉淡化切换；无 AudioContext 时只记状态
+  const want = resolveTrack(G.musicMode, G.level);
+  if (want === MUS.current) return MUS.current;
+  const oldBus = MUS.bus;
+  MUS.current = want; MUS.step = 0; MUS.bus = null;
+  if (AC && MUS.master) {
+    const t = AC.currentTime;
+    if (oldBus) { oldBus.gain.cancelScheduledValues(t);
+      oldBus.gain.setValueAtTime(oldBus.gain.value, t);
+      oldBus.gain.linearRampToValueAtTime(0, t + 1.6);
+      setTimeout(() => { try { oldBus.disconnect(); } catch (e) {} }, 1900); }
+    if (want >= 0) {
+      MUS.bus = AC.createGain(); MUS.bus.gain.value = 0;
+      MUS.bus.connect(MUS.master);
+      if (MUS.delaySend) MUS.bus.connect(MUS.delaySend);
+      MUS.bus.gain.linearRampToValueAtTime(TRACKS[want].vol, t + 1.6);
+      MUS.nextT = t + 0.06;
+    }
+    if (humNodes) humNodes.g.gain.value = G.muted ? 0 : (want === 0 ? 0.016 : 0.007);
+  }
+  return MUS.current;
+}
+function toggleMute() {
+  G.muted = !G.muted;
+  if (humNodes) humNodes.g.gain.value = G.muted ? 0 : (MUS.current === 0 ? 0.016 : 0.007);
+  if (MUS.master) MUS.master.gain.value = G.muted ? 0 : 0.9;
+  return G.muted;
+}
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+let noiseBuf = null;
+function getNoiseBuf() {
+  if (!noiseBuf) { const n = AC.sampleRate * 2;
+    noiseBuf = AC.createBuffer(1, n, AC.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = Math.random() * 2 - 1; }
+  return noiseBuf;
+}
+function musNote(midi, t, dur, type, vol, attack, cutoff) {
+  if (!MUS.bus) return;
+  const o = AC.createOscillator(), g = AC.createGain();
+  const w = musicWarp();
+  o.type = type; o.frequency.value = mtof(midi);
+  o.detune.value = w.detune + Math.sin(t * 0.7 + midi) * 4; // 轻微飘移的走调感
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + (attack || 0.01));
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  let node = o;
+  if (cutoff) { const f = AC.createBiquadFilter();
+    f.type = 'lowpass'; f.frequency.value = cutoff; o.connect(f); node = f; }
+  node.connect(g); g.connect(MUS.bus);
+  o.start(t); o.stop(t + dur + 0.05);
+}
+function musFx(kind, t) {
+  if (!MUS.bus) return;
+  if (kind === 'drip') { // 远处滴水：音高下滑的正弦 + 延迟回声
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(1350, t);
+    o.frequency.exponentialRampToValueAtTime(620, t + 0.14);
+    g.gain.setValueAtTime(0.028, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+    o.connect(g); g.connect(MUS.bus); o.start(t); o.stop(t + 0.4);
+  } else if (kind === 'metal') { // 金属回响：不谐和泛音长衰减
+    [412, 977, 1651, 2489].forEach((f, i) => {
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.016 / (i + 1), t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 2.6);
+      o.connect(g); g.connect(MUS.bus); o.start(t); o.stop(t + 2.7); });
+  } else if (kind === 'heart') { // 心跳低频脉冲
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(62, t);
+    o.frequency.exponentialRampToValueAtTime(38, t + 0.16);
+    g.gain.setValueAtTime(0.14, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+    o.connect(g); g.connect(MUS.bus); o.start(t); o.stop(t + 0.25);
+  } else if (kind === 'steam') { // 蒸汽嘶声：带通噪声扫频
+    const src = AC.createBufferSource(); src.buffer = getNoiseBuf(); src.loop = true;
+    const f = AC.createBiquadFilter(); f.type = 'bandpass'; f.Q.value = 0.8;
+    f.frequency.setValueAtTime(900, t);
+    f.frequency.exponentialRampToValueAtTime(2600, t + 1.4);
+    f.frequency.exponentialRampToValueAtTime(700, t + 3);
+    const g = AC.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.02, t + 0.7);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 3);
+    src.connect(f); f.connect(g); g.connect(MUS.bus);
+    src.start(t); src.stop(t + 3.1);
+  }
+}
+function scheduleStep(tr, step, t) {
+  const stepDur = 60 / tr.bpm / 2;
+  if (tr.melody[step] !== undefined) { // 音乐盒：基音+高次泛音，长衰减
+    musNote(tr.melody[step], t, stepDur * 7, 'sine', 0.034, 0.004);
+    musNote(tr.melody[step] + 24, t, stepDur * 2.5, 'sine', 0.007, 0.004);
+    musNote(tr.melody[step] - 12, t, stepDur * 5, 'triangle', 0.012, 0.01); // 商场钢琴低八度
+  }
+  for (const [at, notes, len] of tr.chords) if (at === step) {
+    const dur = stepDur * len;
+    if (tr.id === 0) notes.forEach(m => musNote(m, t, dur * 0.95, 'triangle', 0.011, 0.4, 900));
+    else if (tr.id === 1) notes.forEach(m => { // 合成垫：双振荡微失谐
+      musNote(m, t, dur, 'sawtooth', 0.008, dur * 0.3, 520);
+      musNote(m + 0.06, t, dur, 'triangle', 0.01, dur * 0.3, 700); });
+    else notes.forEach(m => { // 弦乐长音：锯齿+慢起音
+      musNote(m, t, dur, 'sawtooth', 0.0075, dur * 0.35, 850);
+      musNote(m - 0.05, t, dur, 'sawtooth', 0.006, dur * 0.35, 760); });
+  }
+  for (const [at, kind] of tr.fx) if (at === step) musFx(kind, t);
+}
+function musicTick() { // 前瞻调度，循环无缝
+  if (!AC || MUS.current < 0 || !MUS.bus) return;
+  const tr = TRACKS[MUS.current];
+  if (MUS.nextT < AC.currentTime - 0.2) MUS.nextT = AC.currentTime + 0.05;
+  while (MUS.nextT < AC.currentTime + 0.45) {
+    scheduleStep(tr, MUS.step, MUS.nextT);
+    MUS.step = (MUS.step + 1) % tr.loop;
+    MUS.nextT += (60 / tr.bpm / 2) / musicWarp().tempo;
+  }
+}
+loadMusicMode(); syncMusic(); // 初始即按模式/层级定曲（无音频时只记状态）
+
+/* ---------- 音频：低频嗡鸣 + 脚步 + 合成音效 ---------- */
 function ensureAudio() {
   if (AC || typeof window === 'undefined' || !window.AudioContext) return;
   try {
@@ -548,6 +732,18 @@ function ensureAudio() {
     o1.frequency.value = 110; o2.frequency.value = 112; // 差拍嗡鸣
     o1.connect(g); o2.connect(g); o1.start(); o2.start();
     humNodes = { g };
+    MUS.master = AC.createGain(); MUS.master.gain.value = G.muted ? 0 : 0.9;
+    MUS.master.connect(AC.destination);
+    const delay = AC.createDelay(1); delay.delayTime.value = 0.38;
+    const fb = AC.createGain(); fb.gain.value = 0.32;
+    const df = AC.createBiquadFilter(); df.type = 'lowpass'; df.frequency.value = 1600;
+    const wet = AC.createGain(); wet.gain.value = 0.16;
+    MUS.delaySend = AC.createGain(); MUS.delaySend.gain.value = 0.5;
+    MUS.delaySend.connect(delay); delay.connect(df); df.connect(fb);
+    fb.connect(delay); delay.connect(wet); wet.connect(MUS.master);
+    MUS.current = -2; syncMusic(); // 强制按当前模式/层级起播
+    if (!MUS.timer && typeof setInterval !== 'undefined')
+      MUS.timer = setInterval(musicTick, 110);
   } catch (e) { AC = null; }
 }
 function tone(f, dur, type, vol, slide) {
@@ -1064,6 +1260,7 @@ function drawPause() {
   menuBtn(W / 2 - 110, 446, 220, 52, '继续探索', true);
   menuBtn(W / 2 - 110, 512, 220, 52, '重新开始', false);
   menuBtn(W / 2 - 110, 578, 220, 52, '回到标题', false);
+  drawMusicRow(640);
 }
 function menuBtn(x, y, w, h, label, primary) {
   ctx.fillStyle = primary ? '#c9a83c' : 'rgba(255,255,255,0.12)';
@@ -1087,6 +1284,32 @@ function drawUpgrade() {
   });
   menuBtn(W / 2 - 110, 540, 220, 50, last ? '推开最后一扇门' : '不强化，继续下沉', false);
 }
+
+const MUSIC_CHIPS = [['auto','自动'],['0','黄色梦境'],['1','混凝土雨'],['2','管道心跳'],['off','关闭']];
+function drawMusicRow(y) {
+  text('♪ 音乐', 24, y + 17, 13, '#c9a83c', 'left', true);
+  text(G.muted ? '🔇 已静音' : '♪ ' + musicState().name, W - 24, y + 17, 12,
+       'rgba(255,255,255,0.65)', 'right');
+  MUSIC_CHIPS.forEach(([mode, label], i) => {
+    const x = 24 + i * 76, sel = G.musicMode === mode;
+    ctx.fillStyle = sel ? '#c9a83c' : 'rgba(255,255,255,0.10)';
+    rr(x, y + 34, 72, 34, 10); ctx.fill();
+    if (!sel) { ctx.strokeStyle = 'rgba(201,168,60,0.45)'; ctx.lineWidth = 1;
+      rr(x, y + 34, 72, 34, 10); ctx.stroke(); }
+    text(label, x + 36, y + 51, 12.5, sel ? '#241c04' : '#fff2cf', 'center', sel);
+  });
+}
+function musicRowTap(x, y, rowY) {
+  if (y < rowY + 34 || y > rowY + 68) return false;
+  for (let i = 0; i < MUSIC_CHIPS.length; i++) {
+    const cx = 24 + i * 76;
+    if (x > cx && x < cx + 72) { setMusicMode(MUSIC_CHIPS[i][0]);
+      toast(MUSIC_CHIPS[i][0] === 'off' ? '音乐已关闭'
+        : '音乐：' + (MUSIC_CHIPS[i][0] === 'auto' ? '自动跟随层级' : '《' + MUSIC_CHIPS[i][1] + '》'));
+      return true; }
+  }
+  return false;
+}
 function drawMenu() {
   const grd = ctx.createLinearGradient(0, 0, 0, H);
   grd.addColorStop(0, '#241c06'); grd.addColorStop(0.55, '#171204'); grd.addColorStop(1, '#060503');
@@ -1107,13 +1330,16 @@ function drawMenu() {
   ctx.beginPath(); ctx.arc(W / 2, 292, 17, 0.25, Math.PI - 0.25); ctx.stroke();
   text('阈限空间', W / 2, 150, 52, '#ffe9a0', 'center', true);
   text('无 尽 黄 昏', W / 2, 196, 24, '#c9a83c', 'center', true);
-  text('你从现实的地板里掉了进来。', W / 2, 468, 15, 'rgba(255,255,255,0.85)');
-  text('穿过 3 层后室，找到切入点，活着回去。', W / 2, 494, 15, 'rgba(255,255,255,0.85)');
-  text('摇杆移动 · 按住奔跑（会引来窃皮者）', W / 2, 526, 13, 'rgba(255,255,255,0.6)');
-  text('手电照笑脸/派对客 · 声波躲墙后 · 别背对卡片人', W / 2, 548, 13, 'rgba(255,255,255,0.6)');
+  text('你从现实的地板里掉了进来。', W / 2, 442, 15, 'rgba(255,255,255,0.85)');
+  text('穿过 3 层后室，找到切入点，活着回去。', W / 2, 466, 15, 'rgba(255,255,255,0.85)');
+  text('摇杆移动 · 按住奔跑（会引来窃皮者）', W / 2, 494, 13, 'rgba(255,255,255,0.6)');
+  text('手电照笑脸/派对客 · 声波躲墙后 · 别背对卡片人', W / 2, 516, 13, 'rgba(255,255,255,0.6)');
+  drawMusicRow(532);
+  text(G.muted ? '🔇' : '🔊', W - 30, 32, 17, '#fff');
   const has = !!loadSave();
-  menuBtn(W / 2 - 120, 580, 240, 56, has ? '继续下沉' : '掉 进 去', true);
-  if (has) menuBtn(W / 2 - 120, 650, 240, 48, '重新开始', false);
+  menuBtn(W / 2 - 120, 612, 240, 54, has ? '继续下沉' : '掉 进 去', true);
+  if (has) menuBtn(W / 2 - 120, 676, 240, 46, '重新开始', false);
+  if (G.toastT > 0) text(G.toast, W / 2, 604, 12.5, '#ffe9a0');
 }
 function drawEnding() {
   const escape = G.ending === 'escape';
@@ -1150,11 +1376,13 @@ function drawEnding() {
 function tap(x, y) {
   ensureAudio(); if (AC && AC.resume) AC.resume();
   if (G.state === 'menu') {
+    if (Math.hypot(x - (W - 30), y - 32) < 26) { toggleMute(); return; }
+    if (musicRowTap(x, y, 532)) return;
     const has = !!loadSave();
-    if (y > 580 && y < 636 && Math.abs(x - W / 2) < 120) {
+    if (y > 612 && y < 666 && Math.abs(x - W / 2) < 120) {
       if (has) continueRun(); else newRun(); return;
     }
-    if (has && y > 650 && y < 698 && Math.abs(x - W / 2) < 120) newRun();
+    if (has && y > 676 && y < 722 && Math.abs(x - W / 2) < 120) newRun();
     return;
   }
   if (G.state === 'ending') {
@@ -1162,6 +1390,7 @@ function tap(x, y) {
     return;
   }
   if (G.state === 'pause') {
+    if (musicRowTap(x, y, 640)) return;
     if (Math.abs(x - W / 2) < 110) {
       if (y > 446 && y < 498) G.state = 'play';
       else if (y > 512 && y < 564) newRun();
@@ -1179,11 +1408,7 @@ function tap(x, y) {
   }
   if (G.state === 'play') {
     if (Math.hypot(x - (W - 30), y - 52) < 24) { G.state = 'pause'; return; }
-    if (Math.hypot(x - (W - 30), y - 18) < 22) {
-      G.muted = !G.muted;
-      if (humNodes) humNodes.g.gain.value = G.muted ? 0 : 0.016;
-      return;
-    }
+    if (Math.hypot(x - (W - 30), y - 18) < 22) { toggleMute(); return; }
     for (let i = 0; i < 4; i++) {
       const bx = W / 2 - 104 + i * 54;
       if (x > bx && x < bx + 48 && y > H - 64 && y < H - 16) { useItem(i); return; }
@@ -1253,7 +1478,8 @@ function init() {
 }
 if (typeof document !== 'undefined' && document.getElementById) init();
 
-const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, CODEX, update, draw, newRun, continueRun,
+const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, CODEX, TRACKS, MUSIC_MODES,
+  resolveTrack, setMusicMode, loadMusicMode, syncMusic, toggleMute, musicState, musicWarp, update, draw, newRun, continueRun,
   buildLevel, useItem, chooseUpgrade, endGame, genMaze, bfsDist, tileAt, los,
   loadSave, saveGame, visionR, tap,
   _setCtx(c) { ctx = c; } };
