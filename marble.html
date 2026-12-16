@@ -287,7 +287,7 @@ const DROP_TYPES = [
   { id:'neonTrail',icon:'影', color:'#ff4dd8', name:'霓虹残影', weight:5,  desc:'路径光迹 3 秒每秒 10 伤；动能越大球越大' },
   { id:'splitCrystal',icon:'晶', color:'#66d9e8', name:'分裂晶体', weight:3, desc:'反弹>6 分裂 2 小球（30% 攻，碰撞 3 次）' },
   { id:'phaseShift',icon:'相', color:'#a5d8ff', name:'相位偏移', weight:3, desc:'本发穿透不反弹，穿透伤害 +50%' },
-  { id:'tianFart', icon:'💨', color:'#8be04e', name:'田雨泽的屁', weight:3, desc:'捡到此技能屏幕中间发生连续五次爆炸，每次怪物掉血5%' },
+  { id:'tianFart', icon:'💨', color:'#8be04e', name:'田雨泽的屁', weight:14, desc:'捡到此技能屏幕中间发生连续五次爆炸，每次怪物掉血5%' },
 ];
 const DROP_BY_ID = {};
 DROP_TYPES.forEach(d => { DROP_BY_ID[d.id] = d; });
@@ -349,7 +349,7 @@ function defaultShop() {
     inventory: {},
     permanent: { attack: 0, life: 0, drop: 0 },
     dailyRewardDate: '',
-    shelf: { ids: SHOP_ITEMS.slice(0, 8).map(i => i.id), locked: [], refreshes: 0 },
+    shelf: { ids: SHOP_ITEMS.slice(0, 7).map(i => i.id).concat('tianFart'), locked: [], refreshes: 0 },
     skills: { owned: { magnetStorm: { lv: 1, branch: '' } },
       equipped: ['magnetStorm', null] },
     lifetimeEarned: 0,
@@ -370,6 +370,13 @@ function normalizeShop(raw) {
       if (valid(id) && ids.indexOf(id) < 0 && ids.length < 8) ids.push(id);
     for (const item of SHOP_ITEMS) { if (ids.length >= 8) break;
       if (ids.indexOf(item.id) < 0) ids.push(item.id); }
+    // 「田雨泽的屁」商店常驻：旧存档货架没有就挤掉最后一个未锁定槽位
+    if (ids.indexOf('tianFart') < 0) {
+      const lockedOld = Array.isArray(raw.shelf.locked) ? raw.shelf.locked : [];
+      let slot = ids.length - 1;
+      while (slot > 0 && lockedOld.indexOf(ids[slot]) >= 0) slot--;
+      ids[slot] = 'tianFart';
+    }
     shop.shelf = { ids,
       locked: Array.isArray(raw.shelf.locked)
         ? raw.shelf.locked.filter(id => ids.indexOf(id) >= 0) : [],
@@ -663,7 +670,7 @@ const G = {
   floor: 1, hp: 40, maxHp: 40, shield: 0,
   relics: {},              // id -> 层数
   monsters: [], pegs: [], balls: [], particles: [], floaters: [], bolts: [], rings: [],
-  drops: [], killsSinceDrop: 0, nextTwinCores: 0, advanceShield: 0,
+  drops: [], killsSinceDrop: 0, dropsSinceFart: 0, nextTwinCores: 0, advanceShield: 0,
   eventCooldownUntilTurn: 0, volleyFirstHitDone: false, luckyPegHits: 0,
   eventBanner: '', eventBannerColor: '#ffffff', eventBannerTimer: 0,
   ballSpawnCounter: 0, dropCounter: 0,
@@ -745,7 +752,7 @@ function saveRun() {
     advanceShield: G.advanceShield, nextTwinCores: G.nextTwinCores,
     armedCharge: G.armedCharge, armedBounces: G.armedBounces, armedFx: { ...G.armedFx },
     energy: G.energy, skillCasts: G.skillCasts, freeNextSkill: G.freeNextSkill, skillSlot2: G.skillSlot2,
-    killsSinceDrop: G.killsSinceDrop,
+    killsSinceDrop: G.killsSinceDrop, dropsSinceFart: G.dropsSinceFart,
     eventCooldownUntilTurn: G.eventCooldownUntilTurn,
     eventMissStreak: G.eventMissStreak,
     ballSpawnCounter: G.ballSpawnCounter, dropCounter: G.dropCounter,
@@ -908,6 +915,7 @@ function normalizeSave(raw) {
       skillCasts: saveInt(raw.skillCasts, 0, 100000, 0),
       freeNextSkill: !!raw.freeNextSkill, skillSlot2: !!raw.skillSlot2,
       killsSinceDrop: saveInt(raw.killsSinceDrop, 0, 12, 0),
+      dropsSinceFart: saveInt(raw.dropsSinceFart, 0, 8, 0),
       eventCooldownUntilTurn: saveInt(raw.eventCooldownUntilTurn, 0, 1000000, 0),
       eventMissStreak: saveInt(raw.eventMissStreak, 0, 3, 0),
       ballSpawnCounter: saveInt(raw.ballSpawnCounter, 0, 10000000, 0),
@@ -986,6 +994,7 @@ function continueRun() {
   G.freeNextSkill = !!snap.freeNextSkill; G.skillSlot2 = !!snap.skillSlot2;
   G.volleyCharge = 0; G.volleyBounces = 0;
   G.killsSinceDrop = snap.killsSinceDrop;
+  G.dropsSinceFart = snap.dropsSinceFart || 0;
   G.eventCooldownUntilTurn = snap.eventCooldownUntilTurn;
   G.eventMissStreak = snap.eventMissStreak;
   G.ballSpawnCounter = snap.ballSpawnCounter;
@@ -1284,7 +1293,7 @@ function startRun(mode, seedOverride) {
   G.hp = G.maxHp = 40 + (permActive() ? permLevel('life') * 4 : 0);
   G.shield = 0;
   G.relics = {}; G.turn = 0; G.kills = 0; G.totalHits = 0; G.hitCounter = 0;
-  G.drops = []; G.killsSinceDrop = 0; G.nextTwinCores = 0; G.advanceShield = 0;
+  G.drops = []; G.killsSinceDrop = 0; G.dropsSinceFart = 0; G.nextTwinCores = 0; G.advanceShield = 0;
   G.eventCooldownUntilTurn = 0; G.volleyFirstHitDone = false; G.luckyPegHits = 0;
   G.eventBannerTimer = 0; G.ballSpawnCounter = 0; G.dropCounter = 0;
   G.funStats = { dropsSpawned: 0, dropsPicked: 0, eventsTriggered: 0, affixesGranted: 0 };
@@ -1894,7 +1903,7 @@ function refreshShelf() {
     shelf.refreshes, 'shop-shelf');
   const pool = SHOP_ITEMS.map(i => i.id).filter(id => shelf.ids.indexOf(id) < 0);
   shelf.ids = shelf.ids.map(id => {
-    if (shelf.locked.indexOf(id) >= 0 || !pool.length) return id;
+    if (id === 'tianFart' || shelf.locked.indexOf(id) >= 0 || !pool.length) return id;
     return pool.splice(Math.floor(rng() * pool.length), 1)[0];
   });
   saveShop();
@@ -1953,7 +1962,15 @@ function updateFartQueue(rawDt) {
 function spawnDrop(x, y, source, monster, stage) {
   const rng = subRng(G.seed, G.floor, G.turn, monster ? monster.id : 0,
     'drop-type', source, stage || 0);
-  const def = pickWeighted(rng, DROP_TYPES);
+  // 「田雨泽的屁」高频化：权重约 12.3% 占掉落；累计 8 件未出则第 9 件保底；
+  // Boss 阶段掉落 30% 出屁。判定全走子种子 rng，每日同种子可复现。
+  let def;
+  if ((G.dropsSinceFart || 0) >= 8) def = DROP_BY_ID.tianFart;
+  else if (source === 'boss')
+    def = rng() < 0.30 ? DROP_BY_ID.tianFart
+      : pickWeighted(rng, DROP_TYPES.filter(d => d.id !== 'tianFart'));
+  else def = pickWeighted(rng, DROP_TYPES);
+  G.dropsSinceFart = def.id === 'tianFart' ? 0 : (G.dropsSinceFart || 0) + 1;
   if (G.drops.length >= 3) G.drops.shift();   // 同屏最多 3 件，新掉落顶掉最旧的
   G.drops.push({
     id: G.dropCounter++, type: def.id,
@@ -4377,7 +4394,7 @@ function toMenu() {
   G.state = 'menu';
   G.relics = {}; G.hp = G.maxHp; G.shield = 0; G.turn = 0; G.kills = 0;
   G.balls = []; G.aim = null; G.confirmAbandon = false;
-  G.drops = []; G.killsSinceDrop = 0; G.nextTwinCores = 0; G.advanceShield = 0;
+  G.drops = []; G.killsSinceDrop = 0; G.dropsSinceFart = 0; G.nextTwinCores = 0; G.advanceShield = 0;
   G.eventCooldownUntilTurn = 0; G.eventBannerTimer = 0; G.eventMissStreak = 0;
   G.stacks = { magnet: 0, frenzy: 0, splitHead: 0, clover: 0 };
   G.slowArmed = 0; G.blackholes = []; G.shard = null; G.runShards = 0; G.shardNotice = null;
