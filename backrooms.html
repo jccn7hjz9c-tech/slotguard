@@ -45,7 +45,26 @@ const ITEMS = {
   almond: { icon: '🥛', name: '杏仁水', desc: '理智 +30' },
   bar:    { icon: '🍫', name: '能量棒', desc: '体力回满·加速8秒' },
   key:    { icon: '🗝️', name: '生锈钥匙', desc: '标记切入点方向' },
+  battery:{ icon: '🔋', name: '电池', desc: '手电变亮30秒' },
+  wrench: { icon: '🔧', name: '扳手', desc: '敲开面前一面墙' },
 };
+/* 局外成长（记忆银行）：结算碎片存银行，换永久小增益 */
+const PERKS = [
+  { id: 'bag', icon: '🎒', name: '大背包', cost: 6, desc: '背包永久 +1 格' },
+  { id: 'almond', icon: '🥛', name: '常备杏仁水', cost: 4, desc: '每局开局自带 1 瓶杏仁水' },
+  { id: 'perception', icon: '👁️', name: '夜视记忆', cost: 6, desc: '手电视野永久 +35' },
+];
+const META_KEY = 'backrooms_meta';
+function defaultMeta() { return { bank: 0, perks: {}, endlessUnlocked: false,
+  deepest: -1, tutorialDone: false, escapes: 0, runs: 0 }; }
+function loadMeta() {
+  try { const m = JSON.parse(localStorage.getItem(META_KEY) || 'null');
+    if (m && typeof m === 'object') return Object.assign(defaultMeta(), m,
+      { perks: Object.assign({}, m.perks || {}) });
+  } catch (e) {}
+  return defaultMeta();
+}
+function saveMeta() { try { localStorage.setItem(META_KEY, JSON.stringify(G.meta)); } catch (e) {} }
 const UPGRADES = [
   { id: 'tolerance', icon: '🧠', name: '耐受力', desc: '理智流失 -25%' },
   { id: 'agility',   icon: '👟', name: '敏捷',   desc: '移动速度 +10%' },
@@ -54,27 +73,51 @@ const UPGRADES = [
 const UPGRADE_COST = 2;
 /* 实体图鉴：首次遭遇弹出卡片，暂停页可查已遭遇/未遭遇 */
 const CODEX = {
-  stealer: { name: '窃皮者', desc: '只追奔跑的人。走路，它就当没看见你。' },
-  smiler:  { name: '笑脸', desc: '黑暗里的眼睛和笑嘴。手电正对它，能把它逼退。' },
-  siren:   { name: '喇叭怪', desc: '头顶双喇叭。声波扫到耳鸣掉理智——躲墙后！' },
-  party:   { name: '派对客', desc: '笑脸面具假装招手。别靠太近，手电照它会迟疑。' },
-  card:    { name: '卡片人', desc: '扁平如纸片。正面盯着它不动，你一背对它就悄悄靠近。' },
+  stealer: { name: '窃皮者', desc: '只追奔跑的人。走路，它就当没看见你。',
+    lore: '档案：它不偷皮，它借。借走之后，还回来的是它。',
+    hidden: '你跑的时候，听见的是自己的脚步吗？' },
+  smiler:  { name: '笑脸', desc: '黑暗里的眼睛和笑嘴。手电正对它，能把它逼退。',
+    lore: '档案：只在没光的地方成形。笑不是表情，是裂口。',
+    hidden: '它刚才在你身后也笑了一下。' },
+  siren:   { name: '喇叭怪', desc: '头顶双喇叭。声波扫到耳鸣掉理智——躲墙后！',
+    lore: '档案：广播内容无人能复述。听懂的人，都留下来播报了。',
+    hidden: '下一次警报，喊的是你的名字。' },
+  party:   { name: '派对客', desc: '笑脸面具假装招手。别靠太近，手电照它会迟疑。',
+    lore: '档案：派对从未开始，也从未结束。蛋糕是新鲜的，永远新鲜。',
+    hidden: '它们给你留了座位。第三把椅子。' },
+  card:    { name: '卡片人', desc: '扁平如纸片。正面盯着它不动，你一背对它就悄悄靠近。',
+    lore: '档案：厚度为零。被它碰到的人，照片里会多出一道影子。',
+    hidden: '数一数你的影子。有几道？' },
 };
+function codexText(kind) { // 理智低时图鉴文字扭曲并多出隐藏句
+  const c = CODEX[kind]; if (!c) return null;
+  if (G.sanity >= 40) return { name: c.name, desc: c.desc, lore: c.lore, hidden: '' };
+  const glitch = t => t.split('').map((ch, i) =>
+    (i % 5 === 3 && ch !== ' ') ? '▓' : ch).join('');
+  return { name: glitch(c.name), desc: glitch(c.desc),
+           lore: glitch(c.lore), hidden: c.hidden };
+}
 
 const G = {
-  state: 'menu', // menu | play | pause | upgrade | ending
+  state: 'menu', // menu | play | pause | upgrade | ending | meta
+  mode: 'story', depth: 0, // story 三层通关 / endless 无尽下沉（depth 为绝对层数）
   level: 0, time: 0, seed: 1, rng: Math.random,
   grid: [], cols: 0, rows: 0, explored: null,
   player: null, entities: [], pickups: [], lamps: [], valves: [], decor: [], waves: [],
-  seen: {}, codexCard: null,
+  rooms: [], seen: {}, codexCard: null,
   exit: null, exitKnown: false,
   sanity: 100, hp: 100, stamina: 100, fragments: 0,
   backpack: [], upgrades: { tolerance: 0, agility: 0, perception: 0 },
-  input: { x: 0, y: 0, run: false }, joy: null,
+  input: { x: 0, y: 0, run: false }, joy: null, runHeld: false,
   toast: '', toastT: 0, banner: '', bannerT: 0,
   ending: '', flicker: 1, phantom: null, phantomT: 6, shake: 0,
   muted: false, musicMode: 'auto', started: false, stats: { time: 0, frags: 0, hits: 0 },
+  meta: null, tutorial: null, crisis: 0, crisisPan: 0, heartT: 0,
+  linkCool: 0, settled: 0, banked: 0,
 };
+G.meta = loadMeta();
+function backpackCap() { return 4 + (G.meta && G.meta.perks.bag ? 1 : 0); }
+function levelLabel() { return G.mode === 'endless' ? 'Level ' + G.depth : LEVELS[G.level].name; }
 let ctx = null;
 function toast(s) { G.toast = s; G.toastT = 2.6; }
 function banner(s) { G.banner = s; G.bannerT = 3.2; }
@@ -178,9 +221,10 @@ function freeTiles(rng, minD, dist, used) {
     const j = Math.floor(rng() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
   return out;
 }
-function buildLevel(level, seed) {
+function buildLevel(level, seed, depth) {
   const L = LEVELS[level];
-  G.level = level; G.cols = L.cols; G.rows = L.rows;
+  G.level = level; G.depth = (depth === undefined ? level : depth);
+  G.cols = L.cols; G.rows = L.rows;
   G.rng = mulberry(seed * 7919 + level * 104729 + 13);
   G.grid = genMaze(L.cols, L.rows, G.rng);
   const dist = bfsDist(G.grid, L.cols, L.rows, 1, 1);
@@ -191,8 +235,29 @@ function buildLevel(level, seed) {
   G.exit = { x: (best[0] + 0.5) * TILE, y: (best[1] + 0.5) * TILE, tx: best[0], ty: best[1] };
   G.exitKnown = false;
   G.player = { x: 1.5 * TILE, y: 1.5 * TILE, r: 13, face: Math.PI / 2,
-               invuln: 0, speedBuff: 0, earRing: 0, stepAcc: 0, moving: false, running: false, wasMoving: false };
-  G.waves = [];
+               invuln: 0, speedBuff: 0, earRing: 0, batteryT: 0, stepAcc: 0, moving: false, running: false, wasMoving: false };
+  G.waves = []; G.crisis = 0; G.linkCool = 0;
+  // 特色房间点缀：储物间 / 涂鸦房 / 假出口房（在迷宫里凿 3x3，不破坏可达性）
+  G.rooms = [];
+  {
+    const kinds = ['storage', 'graffiti', 'fakeExit'];
+    const cand = [];
+    for (let y = 2; y < L.rows - 2; y++) for (let x = 2; x < L.cols - 2; x++)
+      if (!G.grid[y][x] && dist[y * L.cols + x] > 9 &&
+          Math.abs(x - best[0]) + Math.abs(y - best[1]) > 6) cand.push([x, y]);
+    for (let i = cand.length - 1; i > 0; i--) {
+      const j = Math.floor(G.rng() * (i + 1)); [cand[i], cand[j]] = [cand[j], cand[i]]; }
+    for (const kind of kinds) {
+      const c = cand.find(([x, y]) => G.rooms.every(r =>
+        Math.abs(r.tx - x) + Math.abs(r.ty - y) > 7));
+      if (!c) break;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++)
+        G.grid[c[1] + dy][c[0] + dx] = 0;
+      G.rooms.push({ kind, tx: c[0], ty: c[1],
+        x: (c[0] + 0.5) * TILE, y: (c[1] + 0.5) * TILE, done: false,
+        ph: G.rng() * 6.28 });
+    }
+  }
   const used = new Set(['1,1', best[0] + ',' + best[1]]);
   const spots = freeTiles(G.rng, 5, dist, used);
   const take = () => { const s = spots.pop(); if (!s) return null;
@@ -201,6 +266,13 @@ function buildLevel(level, seed) {
   const addPick = (kind, n) => { for (let i = 0; i < n; i++) { const p = take();
     if (p) G.pickups.push({ kind, x: p.x, y: p.y, ph: G.rng() * 6.28 }); } };
   addPick('almond', 3); addPick('bar', 2); addPick('key', 1); addPick('fragment', 6);
+  addPick('battery', 1); if (level >= 1) addPick('wrench', 1);
+  // 储物间：额外补给堆在房间里
+  for (const r of G.rooms) if (r.kind === 'storage') {
+    G.pickups.push({ kind: 'almond', x: r.x - 26, y: r.y, ph: 1 });
+    G.pickups.push({ kind: 'battery', x: r.x + 26, y: r.y, ph: 2 });
+    G.pickups.push({ kind: 'fragment', x: r.x, y: r.y - 26, ph: 3 });
+  }
   G.lamps = []; G.valves = [];
   if (L.dark) for (let i = 0; i < 9; i++) { const p = take(); if (p) G.lamps.push(p); }
   if (L.heat) for (let i = 0; i < 5; i++) { const p = take();
@@ -230,22 +302,74 @@ function buildLevel(level, seed) {
   // 卡片人（Level 1/2 各 2）：背对时移动，正面盯着静止
   if (level >= 1) for (let i = 0; i < 2; i++) { const p = take(); if (p) G.entities.push({
     kind: 'card', x: p.x, y: p.y, r: 12, state: 'stalk', cool: 0, flat: 0, ph: G.rng() * 6.28 }); }
+  // 无尽下沉：每深一层多 1 个实体轮换（封顶 +6）
+  if (G.mode === 'endless' && G.depth > 2) {
+    const extra = Math.min(6, G.depth - 2);
+    const rot = ['stealer', 'card', 'smiler', 'siren', 'party', 'card'];
+    for (let i = 0; i < extra; i++) { const p = take(); if (!p) break;
+      const kind = rot[i % rot.length];
+      if (kind === 'stealer') G.entities.push({ kind, x: p.x, y: p.y, r: 15,
+        state: 'wander', dir: G.rng() * 6.28, wanderT: 0, cool: 0, ph: G.rng() * 6.28 });
+      else if (kind === 'smiler') G.entities.push({ kind, x: p.x, y: p.y, r: 16,
+        state: 'lurk', alpha: 1, ph: G.rng() * 6.28 });
+      else if (kind === 'siren') G.entities.push({ kind, x: p.x, y: p.y, r: 14,
+        phase: 'idle', phaseT: 3 + G.rng() * 3, dir: G.rng() * 6.28, wanderT: 0, ph: G.rng() * 6.28 });
+      else if (kind === 'party') G.entities.push({ kind, x: p.x, y: p.y, r: 14,
+        homeX: p.x, homeY: p.y, state: 'party', cool: 0, ph: G.rng() * 6.28, hue: i % 3 });
+      else G.entities.push({ kind: 'card', x: p.x, y: p.y, r: 12,
+        state: 'stalk', cool: 0, flat: 0, ph: G.rng() * 6.28 });
+    }
+  }
   G.explored = new Uint8Array(L.cols * L.rows);
-  banner(L.name);
-  toast(L.desc);
+  banner(levelLabel());
+  toast(G.mode === 'endless' && G.depth > 2
+    ? '越深，实体越多。理智流失也在加快。' : L.desc);
   syncMusic();
 }
-function newRun(seed) {
+const TUTORIAL_STEPS = [
+  '左半屏落指拖动移动，跟着涂鸦走',
+  '把摇杆推满就会奔跑——但奔跑会引来窃皮者',
+  '转动手电四处照：笑脸怕光，派对客也怕',
+  '找发光的「切入点」穿墙下沉。杏仁水回理智',
+];
+function startTutorial() {
+  G.tutorial = { step: 0, t: 0, moved: 0, ran: 0, turned: 0, lastFace: Math.PI / 2 };
+}
+function finishTutorial() {
+  G.tutorial = null;
+  if (!G.meta.tutorialDone) { G.meta.tutorialDone = true; saveMeta(); }
+}
+function resetRunState(seed) {
   G.seed = seed || (Date.now() % 100000);
   G.sanity = 100; G.hp = 100; G.stamina = 100; G.fragments = 0;
-  G.backpack = []; G.upgrades = { tolerance: 0, agility: 0, perception: 0 };
+  G.backpack = G.meta.perks.almond ? ['almond'] : [];
+  G.upgrades = { tolerance: 0, agility: 0, perception: 0 };
   G.stats = { time: 0, frags: 0, hits: 0 }; G.ending = '';
-  buildLevel(0, G.seed);
+  G.settled = 0; G.banked = 0; G.crisis = 0;
+  G.meta.runs++; saveMeta();
+}
+function newRun(seed) {
+  G.mode = 'story';
+  resetRunState(seed);
+  if (!G.meta.tutorialDone) startTutorial(); else G.tutorial = null;
+  buildLevel(0, G.seed, 0);
   G.state = 'play'; G.started = true;
   saveGame();
 }
+function newEndless(seed) {
+  if (!G.meta.endlessUnlocked) { toast('先通关 3 层，逃出去一次'); return false; }
+  G.mode = 'endless'; G.tutorial = null;
+  resetRunState(seed);
+  buildLevel(0, G.seed, 0);
+  G.state = 'play'; G.started = true;
+  banner('无尽下沉');
+  saveGame();
+  return true;
+}
 function visionR() {
-  return LEVELS[G.level].vision + G.upgrades.perception * 35;
+  return LEVELS[G.level].vision + G.upgrades.perception * 35
+    + (G.meta && G.meta.perks.perception ? 35 : 0)
+    + (G.player && G.player.batteryT > 0 ? 55 : 0);
 }
 function nearLamp() {
   if (!LEVELS[G.level].dark) return true;
@@ -256,7 +380,8 @@ function nearLamp() {
 const SAVE_KEY = 'backrooms_save';
 function saveGame() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({
-    seed: G.seed, level: G.level, sanity: G.sanity, hp: G.hp,
+    seed: G.seed, level: G.level, mode: G.mode, depth: G.depth,
+    sanity: G.sanity, hp: G.hp,
     fragments: G.fragments, backpack: G.backpack, upgrades: G.upgrades,
     stats: G.stats, seen: G.seen, musicMode: G.musicMode })); } catch (e) {}
 }
@@ -271,7 +396,10 @@ function continueRun() {
   G.stats = s.stats || { time: 0, frags: 0, hits: 0 };
   G.seen = s.seen || {}; // 旧存档无图鉴字段时兼容
   if (s.musicMode) G.musicMode = s.musicMode;
-  buildLevel(clamp(s.level, 0, 2), G.seed);
+  G.mode = s.mode === 'endless' ? 'endless' : 'story'; // 旧档无 mode 按剧情
+  G.tutorial = null; G.settled = 0; G.banked = 0;
+  const depth = (s.depth === undefined ? clamp(s.level, 0, 2) : Math.max(0, s.depth | 0));
+  buildLevel(G.mode === 'endless' ? depth % 3 : clamp(s.level, 0, 2), G.seed, depth);
   G.state = 'play'; G.started = true;
   return true;
 }
@@ -282,6 +410,21 @@ function useItem(i) {
   if (kind === 'almond') { G.sanity = clamp(G.sanity + 30, 0, 100); toast('杏仁水：理智 +30'); }
   else if (kind === 'bar') { G.stamina = 100; G.player.speedBuff = 8; toast('能量棒：体力回满，脚步轻快'); }
   else if (kind === 'key') { G.exitKnown = true; toast('钥匙转动了不存在的锁——切入点已被标记'); }
+  else if (kind === 'battery') { G.player.batteryT = 30; toast('换上电池：手电变亮 30 秒'); }
+  else if (kind === 'wrench') {
+    // 敲开面前一面墙开捷径；面前没墙不消耗
+    const p = G.player;
+    let tx = Math.floor((p.x + Math.cos(p.face) * TILE) / TILE);
+    let ty = Math.floor((p.y + Math.sin(p.face) * TILE) / TILE);
+    if (LEVELS[G.level].wrap) {
+      tx = ((tx % G.cols) + G.cols) % G.cols; ty = ((ty % G.rows) + G.rows) % G.rows;
+    }
+    if (tx <= 0 || ty <= 0 || tx >= G.cols - 1 || ty >= G.rows - 1 || !G.grid[ty][tx]) {
+      toast('面前没有能敲开的墙'); return false;
+    }
+    G.grid[ty][tx] = 0; G.shake = Math.max(G.shake, 4);
+    toast('哐！墙里是空的——捷径开了'); sfx('wrench');
+  }
   else return false;
   G.backpack.splice(i, 1); sfx('item'); saveGame();
   return true;
@@ -293,16 +436,94 @@ function chooseUpgrade(id) {
     G.fragments -= UPGRADE_COST; G.upgrades[id]++;
     toast('记忆沉淀：' + UPGRADES.find(u => u.id === id).name + ' Lv.' + G.upgrades[id]);
   }
-  if (G.level >= 2) { endGame('escape'); return true; }
+  if (G.mode === 'story' && G.level >= 2) { endGame('escape'); return true; }
   G.sanity = clamp(G.sanity + 25, 0, 100); G.hp = clamp(G.hp + 20, 0, 100);
-  buildLevel(G.level + 1, G.seed);
+  if (G.mode === 'endless') {
+    const nd = G.depth + 1;
+    if (nd > G.meta.deepest) { G.meta.deepest = nd; saveMeta(); }
+    buildLevel(nd % 3, G.seed, nd);
+  } else buildLevel(G.level + 1, G.seed, G.level + 1);
   G.state = 'play'; saveGame();
   return true;
 }
 function endGame(kind) {
-  G.ending = kind; G.state = 'ending';
+  G.ending = kind; G.state = 'ending'; G.crisis = 0;
+  if (!G.settled) { // 结算：剩余碎片存入记忆银行（只结一次）
+    G.settled = 1;
+    G.banked = G.fragments;
+    G.meta.bank += G.banked;
+    if (kind === 'escape') { G.meta.escapes++; G.meta.endlessUnlocked = true; }
+    if (G.mode === 'endless' && G.depth > G.meta.deepest) G.meta.deepest = G.depth;
+    saveMeta();
+  }
   try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
   sfx(kind === 'escape' ? 'escape' : 'doom');
+}
+function buyPerk(id) {
+  const perk = PERKS.find(x => x.id === id);
+  if (!perk || G.meta.perks[id]) return false;
+  if (G.meta.bank < perk.cost) { toast('记忆银行碎片不足（需要 ' + perk.cost + '）'); return false; }
+  G.meta.bank -= perk.cost; G.meta.perks[id] = 1; saveMeta();
+  toast('永久增益解锁：' + perk.name); sfx('frag');
+  return true;
+}
+
+/* 危机感知：最近威胁距离/状态 -> 0..1（心跳+音乐压暗+暗角脉动） */
+function crisisLevel() {
+  if (!G.player) return 0;
+  const p = G.player, MW = G.cols * TILE, MH = G.rows * TILE;
+  let best = 0; G.crisisPan = 0;
+  for (const e of G.entities) {
+    const dx = wrapDelta(p.x, e.x, MW), dy = wrapDelta(p.y, e.y, MH);
+    const d = Math.hypot(dx, dy);
+    let threat = 0;
+    if (e.kind === 'stealer' && e.state === 'chase') threat = 1;
+    else if (e.kind === 'party' && e.state === 'chase') threat = 0.95;
+    else if (e.kind === 'siren' && e.phase === 'warn') threat = 0.8;
+    else if (e.kind === 'card' && e.state === 'stalk' && !e.watched) threat = 0.65;
+    else if (e.kind === 'smiler' && e.alpha > 0.4) threat = 0.55;
+    else if (e.kind === 'stealer' || e.kind === 'party') threat = 0.35;
+    if (!threat) continue;
+    const v = threat * clamp(1 - d / 340, 0, 1);
+    if (v > best) { best = v; G.crisisPan = clamp(dx / 300, -1, 1); }
+  }
+  return best;
+}
+function updateCrisis(dt) {
+  const target = crisisLevel();
+  G.crisis += (target - G.crisis) * Math.min(1, dt * (target > G.crisis ? 5 : 1.6));
+  if (G.crisis > 0.12) {
+    G.heartT -= dt;
+    if (G.heartT <= 0) {
+      G.heartT = 1.15 - 0.7 * G.crisis; // 越近心跳越快
+      sfx('heart', { pan: G.crisisPan * 0.6, vol: 0.35 + 0.65 * G.crisis });
+    }
+  }
+  // 音乐压暗：危机时主音量下压 + 低通（闷住）
+  if (typeof MUS !== 'undefined' && MUS.master) {
+    MUS.master.gain.value = G.muted ? 0 : 0.9 * (1 - 0.45 * G.crisis);
+    if (MUS.filter) MUS.filter.frequency.value = 16000 - 12500 * G.crisis;
+  }
+}
+function updateTutorial(dt) {
+  const t = G.tutorial; if (!t) return;
+  const p = G.player; t.t += dt;
+  if (p.moving) t.moved += dt;
+  if (p.running) t.ran += dt;
+  t.turned += Math.abs(angleDiff(p.face, t.lastFace)); t.lastFace = p.face;
+  const edx = wrapDelta(p.x, G.exit.x, G.cols * TILE),
+        edy = wrapDelta(p.y, G.exit.y, G.rows * TILE);
+  const nearExit = Math.hypot(edx, edy) < 220;
+  let adv = false;
+  if (t.step === 0) adv = t.moved > 1.4;
+  else if (t.step === 1) adv = t.ran > 0.7;
+  else if (t.step === 2) adv = t.turned > 1.6 || G.seen.smiler || G.seen.party;
+  else if (t.step === 3) adv = G.exitKnown || nearExit || t.t > 26;
+  if (adv) {
+    t.step++; t.t = 0;
+    if (t.step >= TUTORIAL_STEPS.length) { finishTutorial(); toast('涂鸦到此为止。活下去。'); }
+    else sfx('codex');
+  }
 }
 
 /* ---------- 主更新 ---------- */
@@ -336,6 +557,8 @@ function update(dt) {
   }
   p.wasMoving = p.moving;
   if (p.speedBuff > 0) p.speedBuff -= dt;
+  if (p.batteryT > 0) p.batteryT -= dt;
+  updateTutorial(dt);
   if (p.earRing > 0) p.earRing -= dt;
   if (p.invuln > 0) p.invuln -= dt;
   if (G.codexCard) { G.codexCard.t -= dt; if (G.codexCard.t <= 0) G.codexCard = null; }
@@ -344,6 +567,7 @@ function update(dt) {
   else G.stamina = clamp(G.stamina + (p.moving ? 8 : 15) * dt, 0, 100);
   // 理智
   let drain = L.sanity * Math.pow(0.75, G.upgrades.tolerance);
+  if (G.mode === 'endless') drain *= 1 + Math.max(0, G.depth - 2) * 0.06;
   if (L.dark && !nearLamp()) drain += 1.7;
   G.sanity = clamp(G.sanity - drain * dt, 0, 100);
   // 探索记录（小地图）
@@ -362,10 +586,10 @@ function update(dt) {
     if (it.kind === 'fragment') {
       G.fragments++; G.stats.frags++; G.pickups.splice(i, 1);
       toast('记忆碎片 +1（共 ' + G.fragments + '）'); sfx('frag'); saveGame();
-    } else if (G.backpack.length < 4) {
+    } else if (G.backpack.length < backpackCap()) {
       G.backpack.push(it.kind); G.pickups.splice(i, 1);
       toast('拾取 ' + ITEMS[it.kind].name + '（点背包使用）'); sfx('pick'); saveGame();
-    } else if (G.toastT <= 0) toast('背包满了（4 格）');
+    } else if (G.toastT <= 0) toast('背包满了（' + backpackCap() + ' 格）');
   }
   // 冷却阀门
   for (const v of G.valves) {
@@ -376,6 +600,22 @@ function update(dt) {
     }
   }
   updateEntities(dt);
+  updateCrisis(dt);
+  // 特色房间触发
+  for (const r of G.rooms) {
+    if (r.done) continue;
+    const rdx = wrapDelta(p.x, r.x, G.cols * TILE), rdy = wrapDelta(p.y, r.y, G.rows * TILE);
+    if (rdx * rdx + rdy * rdy > 44 * 44) continue;
+    r.done = true;
+    if (r.kind === 'storage') { toast('储物间！补给堆在角落里'); sfx('pick'); }
+    else if (r.kind === 'graffiti') {
+      G.fragments++; G.stats.frags++;
+      toast('墙上涂鸦：「别信派对。别回头数影子。」碎片 +1'); sfx('frag'); saveGame();
+    } else if (r.kind === 'fakeExit') {
+      G.sanity = clamp(G.sanity - 5, 0, 100); G.shake = Math.max(G.shake, 3);
+      toast('假出口！门后只有墙，和一阵笑声——理智 -5'); sfx('party', { x: r.x, y: r.y }); saveGame();
+    }
+  }
   // 边缘幻影
   G.phantomT -= dt;
   if (G.phantomT <= 0) {
@@ -402,6 +642,7 @@ function angleDiff(a, b) { // a-b 归一到 [-π,π]
 }
 function updateEntities(dt) {
   const p = G.player, MW = G.cols * TILE, MH = G.rows * TILE;
+  if (G.linkCool > 0) G.linkCool -= dt;
   // 喇叭怪声波圈扩散：圈扫过玩家且无墙遮挡才命中（躲墙后可避）
   for (let i = G.waves.length - 1; i >= 0; i--) {
     const w = G.waves[i], prev = w.r;
@@ -428,6 +669,13 @@ function updateEntities(dt) {
       if (d < visionR() && los(p.x, p.y, p.x - dx, p.y - dy)) encounter('stealer');
       if (e.cool <= 0 && sees && p.running) e.state = 'chase';
       else if (!sees || d > 340 || !p.running) { if (e.state === 'chase' && d > 200) e.state = 'wander'; }
+      if (e.state === 'investigate') { // 被喇叭声波惊动，朝声源移动
+        e.invT -= dt;
+        const ix = wrapDelta(e.x, e.invX, MW), iy = wrapDelta(e.y, e.invY, MH);
+        const id = Math.hypot(ix, iy);
+        if (e.invT <= 0 || id < 26) e.state = 'wander';
+        else moveEntity(e, ix / id * 118 * dt, iy / id * 118 * dt);
+      } else
       if (e.state === 'chase') {
         const sp = 172;
         moveEntity(e, dx / (d || 1) * sp * dt, dy / (d || 1) * sp * dt);
@@ -435,7 +683,7 @@ function updateEntities(dt) {
           G.hp = clamp(G.hp - 20, 0, 100); G.sanity = clamp(G.sanity - 8, 0, 100);
           p.invuln = 1.6; G.shake = 6; G.stats.hits++;
           e.cool = 3; e.state = 'wander'; e.dir = Math.atan2(-dy, -dx);
-          toast('窃皮者抓伤了你！生命 -20'); sfx('hit'); saveGame();
+          toast('窃皮者抓伤了你！生命 -20'); sfx('hit', { x: e.x, y: e.y }); saveGame();
         }
       } else {
         e.wanderT -= dt;
@@ -453,13 +701,18 @@ function updateEntities(dt) {
         const ox = e.x, oy = e.y;
         moveEntity(e, Math.cos(e.dir) * 36 * dt, Math.sin(e.dir) * 36 * dt);
         if (Math.abs(e.x - ox) + Math.abs(e.y - oy) < 0.1) e.dir += 2.4;
-        if (e.phaseT <= 0) { e.phase = 'warn'; e.phaseT = 0.85; sfx('sirenWarn'); }
+        if (e.phaseT <= 0) { e.phase = 'warn'; e.phaseT = 0.85; sfx('sirenWarn', { x: e.x, y: e.y }); }
       } else if (e.phase === 'warn') {
         if (e.phaseT <= 0) {
           e.phase = 'idle'; e.phaseT = 5.5 + G.rng() * 2.5;
           G.waves.push({ x: e.x, y: e.y, r: 8, maxR: 345,
                          dmg: G.level >= 2 ? 14 : 12, hit: false });
-          sfx('siren');
+          sfx('siren', { x: e.x, y: e.y });
+          // 实体联动：声波惊动附近窃皮者朝声源移动
+          for (const o of G.entities) if (o.kind === 'stealer' && o.state !== 'chase') {
+            const od = Math.hypot(wrapDelta(o.x, e.x, MW), wrapDelta(o.y, e.y, MH));
+            if (od < 460) { o.state = 'investigate'; o.invX = e.x; o.invY = e.y; o.invT = 4.5; }
+          }
         }
       }
     } else if (e.kind === 'party') {
@@ -472,7 +725,24 @@ function updateEntities(dt) {
       e.lit = litP;
       if (e.state === 'party' && seesP && d < 200) e.state = 'greet'; // 假装友好招手
       if (e.state === 'greet' && d < 82 && e.cool <= 0) {
-        e.state = 'chase'; sfx('party'); toast('派对客的笑脸裂开了——它扑过来了！');
+        e.state = 'chase'; sfx('party', { x: e.x, y: e.y });
+        toast('派对客的笑脸裂开了——它扑过来了！');
+        // 实体联动：笑脸在玩家前方凝聚堵路（冷却防刷）
+        if (G.linkCool <= 0) {
+          const sm = G.entities.find(o => o.kind === 'smiler');
+          if (sm) {
+            const txp = p.x + Math.cos(p.face) * 195, typ = p.y + Math.sin(p.face) * 195;
+            let placed = false;
+            for (let rr2 = 0; rr2 < 4 && !placed; rr2++)
+              for (let aa = 0; aa < 8 && !placed; aa++) {
+                const cx = txp + Math.cos(aa * 0.785) * rr2 * TILE,
+                      cy = typ + Math.sin(aa * 0.785) * rr2 * TILE;
+                if (!collide(cx, cy, 16)) { sm.x = cx; sm.y = cy; placed = true; }
+              }
+            if (placed) { sm.alpha = 0.4; G.linkCool = 9;
+              setTimeout(() => toast('前方黑暗里，眼睛睁开了……'), 700); }
+          }
+        }
       }
       if (e.state === 'chase') {
         if (d > 300 || !seesP && d > 190) e.state = 'return';
@@ -483,7 +753,7 @@ function updateEntities(dt) {
             G.sanity = clamp(G.sanity - 18, 0, 100);
             p.invuln = 1.6; G.shake = 6; G.stats.hits++;
             e.state = 'return'; e.cool = 4;
-            toast('派对客抓住了你，笑声灌进耳朵——理智 -18'); sfx('partyHit'); saveGame();
+            toast('派对客抓住了你，笑声灌进耳朵——理智 -18'); sfx('partyHit', { x: e.x, y: e.y }); saveGame();
           }
         }
       } else if (e.state === 'return') {
@@ -511,7 +781,7 @@ function updateEntities(dt) {
         G.hp = clamp(G.hp - 15, 0, 100); G.sanity = clamp(G.sanity - 6, 0, 100);
         p.invuln = 1.6; G.shake = 6; G.stats.hits++;
         e.state = 'retreat'; e.cool = 2.6;
-        toast('纸片一样的手划破了你——生命 -15'); sfx('paper'); saveGame();
+        toast('纸片一样的手划破了你——生命 -15'); sfx('paper', { x: e.x, y: e.y }); saveGame();
       }
     } else { // smiler
       if (d < visionR() && los(p.x, p.y, p.x - dx, p.y - dy)) encounter('smiler');
@@ -534,7 +804,7 @@ function updateEntities(dt) {
         G.sanity = clamp(G.sanity - 2.4 * dt * (1 - d / 220), 0, 100);
       if (d < 30 && e.alpha > 0.5 && p.invuln <= 0) {
         G.sanity = clamp(G.sanity - 15, 0, 100); p.invuln = 1.6; G.shake = 5;
-        e.alpha = 0.02; toast('笑脸贴了上来——理智 -15'); sfx('smiler'); saveGame();
+        e.alpha = 0.02; toast('笑脸贴了上来——理智 -15'); sfx('smiler', { x: e.x, y: e.y }); saveGame();
       }
     }
   }
@@ -733,7 +1003,9 @@ function ensureAudio() {
     o1.connect(g); o2.connect(g); o1.start(); o2.start();
     humNodes = { g };
     MUS.master = AC.createGain(); MUS.master.gain.value = G.muted ? 0 : 0.9;
-    MUS.master.connect(AC.destination);
+    MUS.filter = AC.createBiquadFilter(); // 危机压暗：低通闷住音乐
+    MUS.filter.type = 'lowpass'; MUS.filter.frequency.value = 16000;
+    MUS.master.connect(MUS.filter); MUS.filter.connect(AC.destination);
     const delay = AC.createDelay(1); delay.delayTime.value = 0.38;
     const fb = AC.createGain(); fb.gain.value = 0.32;
     const df = AC.createBiquadFilter(); df.type = 'lowpass'; df.frequency.value = 1600;
@@ -746,16 +1018,39 @@ function ensureAudio() {
       MUS.timer = setInterval(musicTick, 110);
   } catch (e) { AC = null; }
 }
-function tone(f, dur, type, vol, slide) {
+/* 音频空间化：按声源相对玩家的方位做左右声道 + 距离衰减 */
+function spatialize(x, y) {
+  if (!G.player) return { pan: 0, gain: 1 };
+  const dx = wrapDelta(G.player.x, x, G.cols * TILE);
+  const dy = wrapDelta(G.player.y, y, G.rows * TILE);
+  const d = Math.hypot(dx, dy);
+  return { pan: clamp(dx / 320, -1, 1),
+           gain: clamp(1 - d / 560, 0.12, 1) };
+}
+function outNode(opts) { // opts: {x,y} 声源坐标 或 {pan,vol} 直接指定
+  let pan = 0, gain = 1;
+  if (opts) {
+    if (opts.x !== undefined) { const sp = spatialize(opts.x, opts.y); pan = sp.pan; gain = sp.gain; }
+    if (opts.pan !== undefined) pan = clamp(opts.pan, -1, 1);
+    if (opts.vol !== undefined) gain *= opts.vol;
+  }
+  const g = AC.createGain(); g.gain.value = gain;
+  if (AC.createStereoPanner) {
+    const pn = AC.createStereoPanner(); pn.pan.value = pan;
+    g.connect(pn); pn.connect(AC.destination);
+  } else g.connect(AC.destination);
+  return g;
+}
+function tone(f, dur, type, vol, slide, opts) {
   if (!AC || G.muted) return;
   const o = AC.createOscillator(), g = AC.createGain(), t = AC.currentTime;
   o.type = type || 'sine'; o.frequency.setValueAtTime(f, t);
   if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, slide), t + dur);
   g.gain.setValueAtTime(vol || 0.08, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-  o.connect(g); g.connect(AC.destination); o.start(t); o.stop(t + dur + 0.02);
+  o.connect(g); g.connect(outNode(opts)); o.start(t); o.stop(t + dur + 0.02);
 }
-function noiseHit(dur, vol, freq) {
+function noiseHit(dur, vol, freq, opts) {
   if (!AC || G.muted) return;
   const n = Math.floor(AC.sampleRate * dur), buf = AC.createBuffer(1, n, AC.sampleRate);
   const d = buf.getChannelData(0);
@@ -763,31 +1058,35 @@ function noiseHit(dur, vol, freq) {
   const src = AC.createBufferSource(); src.buffer = buf;
   const f = AC.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq || 500;
   const g = AC.createGain(); g.gain.value = vol;
-  src.connect(f); f.connect(g); g.connect(AC.destination); src.start();
+  src.connect(f); f.connect(g); g.connect(outNode(opts)); src.start();
 }
-function sfx(name) {
+function sfx(name, opts) {
   if (!AC || G.muted) return;
   if (name === 'step') noiseHit(0.07, 0.05, 420);
   else if (name === 'pick') tone(660, 0.12, 'sine', 0.06, 880);
   else if (name === 'frag') { tone(1046, 0.18, 'sine', 0.06); tone(1568, 0.24, 'sine', 0.04); }
   else if (name === 'item') tone(523, 0.16, 'triangle', 0.07, 784);
-  else if (name === 'hit') { noiseHit(0.25, 0.16, 300); tone(90, 0.3, 'sawtooth', 0.1, 45); }
-  else if (name === 'smiler') tone(1400, 0.5, 'sine', 0.05, 700);
+  else if (name === 'hit') { noiseHit(0.25, 0.16, 300, opts); tone(90, 0.3, 'sawtooth', 0.1, 45, opts); }
+  else if (name === 'smiler') tone(1400, 0.5, 'sine', 0.05, 700, opts);
   else if (name === 'valve') noiseHit(0.6, 0.07, 2400);
   else if (name === 'noclip') tone(220, 0.7, 'sine', 0.09, 880);
   else if (name === 'escape') [523, 659, 784, 1046].forEach((f, i) =>
     setTimeout(() => tone(f, 0.5, 'triangle', 0.08), i * 160));
   else if (name === 'doom') tone(160, 1.6, 'sawtooth', 0.09, 40);
   else if (name === 'codex') { tone(880, 0.14, 'sine', 0.05); tone(1174, 0.2, 'sine', 0.04); }
-  else if (name === 'sirenWarn') tone(520, 0.8, 'sawtooth', 0.035, 940); // 警报爬升
+  else if (name === 'sirenWarn') tone(520, 0.8, 'sawtooth', 0.035, 940, opts); // 警报爬升
   else if (name === 'siren') { // 双音警报+广播杂音
-    tone(740, 0.55, 'square', 0.05, 980); tone(493, 0.55, 'square', 0.035, 654);
-    noiseHit(0.5, 0.05, 1800); }
+    tone(740, 0.55, 'square', 0.05, 980, opts); tone(493, 0.55, 'square', 0.035, 654, opts);
+    noiseHit(0.5, 0.05, 1800, opts); }
   else if (name === 'sirenHit') tone(3200, 1.4, 'sine', 0.045, 2900); // 耳鸣
   else if (name === 'party') [784, 988, 1175, 988].forEach((f, i) => // 走调的派对小调
-    setTimeout(() => tone(f * 0.94, 0.22, 'triangle', 0.06, f * 0.8), i * 110));
-  else if (name === 'partyHit') { tone(1175, 0.5, 'triangle', 0.08, 392); noiseHit(0.3, 0.08, 2600); }
-  else if (name === 'paper') noiseHit(0.22, 0.14, 4200); // 纸片撕裂
+    setTimeout(() => tone(f * 0.94, 0.22, 'triangle', 0.06, f * 0.8, opts), i * 110));
+  else if (name === 'partyHit') { tone(1175, 0.5, 'triangle', 0.08, 392, opts); noiseHit(0.3, 0.08, 2600, opts); }
+  else if (name === 'paper') noiseHit(0.22, 0.14, 4200, opts); // 纸片撕裂
+  else if (name === 'heart') { // 危机心跳（lub-dub）
+    tone(58, 0.16, 'sine', 0.16, 36, opts);
+    setTimeout(() => tone(52, 0.13, 'sine', 0.11, 34, opts), 150); }
+  else if (name === 'wrench') { noiseHit(0.18, 0.18, 900); tone(180, 0.25, 'square', 0.06, 90); }
 }
 
 /* ---------- 绘制 ---------- */
@@ -805,6 +1104,7 @@ function text(s, x, y, size, color, align, bold) {
 function draw() {
   if (!ctx) return;
   if (G.state === 'menu') return drawMenu();
+  if (G.state === 'meta') return drawMeta();
   if (G.state === 'ending') return drawEnding();
   drawWorld();
   drawHUD();
@@ -912,6 +1212,39 @@ function drawWorld() {
       ctx.beginPath(); ctx.ellipse(bx, by, 10, 13, 0, 0, 6.29); ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,0.55)';
       ctx.beginPath(); ctx.ellipse(bx - 3.5, by - 4.5, 3, 4.5, -0.5, 0, 6.29); ctx.fill();
+    }
+  }
+  // 特色房间：储物间货架 / 涂鸦房墙字 / 假出口
+  for (const r of G.rooms) {
+    const [sx, sy] = scr(r.x, r.y);
+    if (sx < -130 || sx > W + 130 || sy < -130 || sy > H + 130) continue;
+    if (r.kind === 'storage') {
+      ctx.fillStyle = 'rgba(60,44,24,0.9)';
+      ctx.fillRect(sx - 52, sy - 46, 104, 12); ctx.fillRect(sx - 52, sy + 34, 104, 12);
+      const cols2 = ['#b48ce8', '#7fd48a', '#e8b06a', '#6bcbff'];
+      for (let i = 0; i < 6; i++) {
+        ctx.fillStyle = cols2[i % 4];
+        ctx.fillRect(sx - 46 + i * 17, sy - 60 + (i % 2) * 4, 12, 14);
+        ctx.fillRect(sx - 46 + ((i + 2) % 6) * 17, sy + 20, 12, 14);
+      }
+      text('储物间', sx, sy - 74, 12, 'rgba(255,233,160,0.85)', 'center', true);
+    } else if (r.kind === 'graffiti') {
+      ctx.save(); ctx.translate(sx, sy - 34); ctx.rotate(-0.04);
+      text('别信派对', 0, 0, 21, 'rgba(255,90,80,0.85)', 'center', true);
+      text('别回头数影子', 0, 26, 15, 'rgba(255,90,80,0.7)', 'center', true);
+      text('出口在墙里 →', 0, 50, 12, 'rgba(255,200,160,0.6)');
+      ctx.restore();
+    } else { // fakeExit：和真切入点长得几乎一样，门框偏红
+      const pulse = 0.6 + 0.4 * Math.sin(G.time * 3.2 + r.ph);
+      ctx.fillStyle = 'rgba(20,16,4,0.92)';
+      rr(sx - 17, sy - 26, 34, 52, 4); ctx.fill();
+      ctx.strokeStyle = r.done ? 'rgba(150,150,150,0.5)'
+        : 'rgba(255,190,140,' + pulse + ')'; ctx.lineWidth = 2.5;
+      rr(sx - 17, sy - 26, 34, 52, 4); ctx.stroke();
+      ctx.fillStyle = 'rgba(255,240,180,' + (r.done ? 0.06 : 0.25 + 0.3 * pulse) + ')';
+      ctx.fillRect(sx - 2, sy - 24, 4, 48);
+      text(r.done ? '假的' : '切入点', sx, sy - 38, 12,
+           r.done ? 'rgba(200,200,200,0.6)' : '#ffe9a0', 'center', true);
     }
   }
   // 拾取物
@@ -1144,6 +1477,14 @@ function drawWorld() {
     ctx.beginPath(); ctx.ellipse(px, py, 13, 26, 0, 0, 6.29); ctx.fill();
     ctx.globalAlpha = 1;
   }
+  // 危机暗角脉动（实体越近越强）
+  if (G.crisis > 0.04) {
+    const pulse = 0.75 + 0.25 * Math.sin(G.time * (3 + G.crisis * 6));
+    const cg = ctx.createRadialGradient(W/2, H/2, H * 0.30, W/2, H/2, H * 0.70);
+    cg.addColorStop(0, 'rgba(30,0,0,0)');
+    cg.addColorStop(1, 'rgba(30,0,0,' + (0.62 * G.crisis * pulse) + ')');
+    ctx.fillStyle = cg; ctx.fillRect(0, 0, W, H);
+  }
   // 切入点方向指示（钥匙标记后 / 靠近时）
   const edx = wrapDelta(p.x, G.exit.x, G.cols * TILE),
         edy = wrapDelta(p.y, G.exit.y, G.rows * TILE);
@@ -1167,7 +1508,7 @@ function bar(x, y, w, val, color, label) {
 function drawHUD() {
   const L = LEVELS[G.level];
   ctx.fillStyle = 'rgba(8,7,2,0.55)'; ctx.fillRect(0, 0, W, 86);
-  text(L.name + ' · ' + L.sub, 14, 18, 15, '#ffe9a0', 'left', true);
+  text(levelLabel() + ' · ' + L.sub + (G.mode === 'endless' ? ' · 无尽' : ''), 14, 18, 15, '#ffe9a0', 'left', true);
   text('◆ ' + G.fragments, W - 92, 18, 15, '#bfe6ff', 'center', true);
   bar(14, 34, 150, G.sanity, G.sanity < 30 ? '#ff5544' : '#b48ce8', '理智');
   bar(14, 54, 150, G.hp, '#e86a6a', '生命');
@@ -1191,15 +1532,28 @@ function drawHUD() {
     ctx.fillRect(mx + G.exit.tx * ms - 1.5, my + G.exit.ty * ms - 1.5, 6, 6); }
   ctx.fillStyle = '#7fd4ff';
   ctx.beginPath(); ctx.arc(mx + G.player.x / TILE * ms, my + G.player.y / TILE * ms, 3, 0, 6.29); ctx.fill();
-  // 背包 4 格
-  for (let i = 0; i < 4; i++) {
-    const x = W / 2 - 104 + i * 54, y = H - 64;
-    ctx.fillStyle = 'rgba(10,9,4,0.72)'; rr(x, y, 48, 48, 10); ctx.fill();
-    ctx.strokeStyle = 'rgba(255,233,160,0.4)'; ctx.lineWidth = 1.5; rr(x, y, 48, 48, 10); ctx.stroke();
+  // 背包（4 格，大背包增益 5 格）
+  const cap = backpackCap(), slotW = cap > 4 ? 46 : 54, cellW = slotW - 6;
+  for (let i = 0; i < cap; i++) {
+    const x = W / 2 - cap * slotW / 2 + i * slotW + 3, y = H - 64;
+    ctx.fillStyle = 'rgba(10,9,4,0.72)'; rr(x, y, cellW, 48, 10); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,233,160,0.4)'; ctx.lineWidth = 1.5; rr(x, y, cellW, 48, 10); ctx.stroke();
     if (G.backpack[i]) {
-      text(ITEMS[G.backpack[i]].icon, x + 24, y + 19, 21, '#fff');
-      text(ITEMS[G.backpack[i]].name, x + 24, y + 39, 10, '#ffe9a0');
-    } else text('空', x + 24, y + 24, 12, 'rgba(255,255,255,0.3)');
+      text(ITEMS[G.backpack[i]].icon, x + cellW / 2, y + 19, 21, '#fff');
+      text(ITEMS[G.backpack[i]].name, x + cellW / 2, y + 39, 10, '#ffe9a0');
+    } else text('空', x + cellW / 2, y + 24, 12, 'rgba(255,255,255,0.3)');
+  }
+  if (G.player.batteryT > 0)
+    text('🔋 手电增强 ' + Math.ceil(G.player.batteryT) + 's', W / 2, H - 78, 12, '#ffe9a0', 'center', true);
+  // 新手引导横幅 + 跳过
+  if (G.tutorial) {
+    ctx.fillStyle = 'rgba(16,13,4,0.88)'; rr(24, 196, W - 48, 64, 14); ctx.fill();
+    ctx.strokeStyle = '#c9a83c'; ctx.lineWidth = 2; rr(24, 196, W - 48, 64, 14); ctx.stroke();
+    text('墙上的涂鸦 ' + (G.tutorial.step + 1) + '/' + TUTORIAL_STEPS.length,
+         40, 214, 11.5, '#c9a83c', 'left', true);
+    text(TUTORIAL_STEPS[G.tutorial.step], 40, 240, 14.5, '#fff2cf', 'left', true);
+    ctx.fillStyle = 'rgba(255,255,255,0.14)'; rr(W - 92, 206, 56, 30, 9); ctx.fill();
+    text('跳过', W - 64, 221, 13, '#fff', 'center', true);
   }
   // 摇杆
   if (G.joy) {
@@ -1208,9 +1562,13 @@ function drawHUD() {
     ctx.fillStyle = 'rgba(255,233,160,0.5)';
     ctx.beginPath(); ctx.arc(G.joy.ox + G.input.x * 38, G.joy.oy + G.input.y * 38, 24, 0, 6.29); ctx.fill();
   } else {
-    ctx.fillStyle = 'rgba(255,255,255,0.07)';
-    ctx.beginPath(); ctx.arc(72, H - 150, 52, 0, 6.29); ctx.fill();
-    text('移动', 72, H - 150, 13, 'rgba(255,255,255,0.45)');
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)'; ctx.lineWidth = 1.6;
+    ctx.setLineDash([5, 6]);
+    ctx.beginPath(); ctx.arc(72, H - 150, 46, 0, 6.29); ctx.stroke();
+    ctx.setLineDash([]);
+    text('左半屏', 72, H - 162, 12, 'rgba(255,255,255,0.45)');
+    text('落指移动', 72, H - 144, 12, 'rgba(255,255,255,0.45)');
+    text('推满=奔跑', 72, H - 126, 11, 'rgba(255,200,140,0.55)');
   }
   // 奔跑键
   const runOn = G.input.run;
@@ -1248,19 +1606,49 @@ function drawHUD() {
 function dimPanel() { ctx.fillStyle = 'rgba(4,3,1,0.78)'; ctx.fillRect(0, 0, W, H); }
 function drawPause() {
   dimPanel();
-  text('暂停', W / 2, 150, 34, '#ffe9a0', 'center', true);
-  text('荧光灯还在响。它没有停。', W / 2, 188, 14, 'rgba(255,255,255,0.7)');
-  text('— 实体图鉴 —', W / 2, 228, 15, '#c9a83c', 'center', true);
+  text('暂停', W / 2, 92, 32, '#ffe9a0', 'center', true);
+  text('荧光灯还在响。它没有停。', W / 2, 124, 13.5, 'rgba(255,255,255,0.7)');
+  text('— 实体图鉴 —' + (G.sanity < 40 ? '（字在动……）' : ''), W / 2, 152, 15, '#c9a83c', 'center', true);
   Object.keys(CODEX).forEach((k, i) => {
-    const y = 258 + i * 34, got = G.seen[k];
-    text(got ? CODEX[k].name : '？？？', 52, y, 15,
+    const y = 182 + i * 54, got = G.seen[k], ct = codexText(k);
+    text(got ? ct.name : '？？？', 40, y, 15,
          got ? '#ffe9a0' : 'rgba(255,255,255,0.4)', 'left', true);
-    if (got) text(CODEX[k].desc, 128, y, 11.5, 'rgba(255,255,255,0.78)', 'left');
+    if (got) {
+      text(ct.desc, 40, y + 19, 11.5, 'rgba(255,255,255,0.82)', 'left');
+      text(ct.hidden || ct.lore, 40, y + 37, 11,
+           ct.hidden ? 'rgba(255,120,100,0.95)' : 'rgba(255,233,160,0.55)', 'left');
+    }
   });
-  menuBtn(W / 2 - 110, 446, 220, 52, '继续探索', true);
-  menuBtn(W / 2 - 110, 512, 220, 52, '重新开始', false);
-  menuBtn(W / 2 - 110, 578, 220, 52, '回到标题', false);
-  drawMusicRow(640);
+  menuBtn(W / 2 - 110, 462, 220, 46, '继续探索', true);
+  menuBtn(W / 2 - 110, 516, 220, 46, '重新开始', false);
+  menuBtn(W / 2 - 110, 570, 220, 46, '回到标题', false);
+  drawMusicRow(626);
+}
+function drawMeta() {
+  const grd = ctx.createLinearGradient(0, 0, 0, H);
+  grd.addColorStop(0, '#241c06'); grd.addColorStop(1, '#060503');
+  ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+  text('记忆银行', W / 2, 96, 36, '#ffe9a0', 'center', true);
+  text('◆ 碎片存款 ' + G.meta.bank + ' · 逃脱 ' + G.meta.escapes + ' 次'
+       + (G.meta.deepest >= 0 ? ' · 无尽最深 Level ' + G.meta.deepest : ''),
+       W / 2, 136, 14, '#bfe6ff');
+  text('结算时剩余碎片自动存入。换永久增益，下一局更稳。', W / 2, 162, 12.5, 'rgba(255,255,255,0.65)');
+  PERKS.forEach((perk, i) => {
+    const y = 196 + i * 108, owned = !!G.meta.perks[perk.id];
+    const afford = G.meta.bank >= perk.cost;
+    ctx.fillStyle = owned ? 'rgba(127,212,138,0.14)'
+      : afford ? 'rgba(201,168,60,0.20)' : 'rgba(255,255,255,0.06)';
+    rr(40, y, W - 80, 92, 16); ctx.fill();
+    ctx.strokeStyle = owned ? '#7fd48a' : afford ? '#c9a83c' : 'rgba(255,255,255,0.2)';
+    ctx.lineWidth = 2; rr(40, y, W - 80, 92, 16); ctx.stroke();
+    text(perk.icon, 82, y + 46, 34, '#fff');
+    text(perk.name, 122, y + 30, 19, '#fff2cf', 'left', true);
+    text(perk.desc, 122, y + 58, 13.5, 'rgba(255,255,255,0.75)', 'left');
+    text(owned ? '已解锁' : '◆ ' + perk.cost, W - 66, y + 46, 16,
+         owned ? '#7fd48a' : afford ? '#ffe9a0' : 'rgba(255,255,255,0.4)', 'center', true);
+  });
+  menuBtn(W / 2 - 110, 540, 220, 54, '回到标题', true);
+  if (G.toastT > 0) text(G.toast, W / 2, 626, 13, '#ffe9a0');
 }
 function menuBtn(x, y, w, h, label, primary) {
   ctx.fillStyle = primary ? '#c9a83c' : 'rgba(255,255,255,0.12)';
@@ -1269,8 +1657,8 @@ function menuBtn(x, y, w, h, label, primary) {
 }
 function drawUpgrade() {
   dimPanel();
-  const last = G.level >= 2;
-  text(last ? '墙的另一边是……' : '你穿过了一层墙', W / 2, 168, 27, '#ffe9a0', 'center', true);
+  const last = G.mode === 'story' && G.level >= 2;
+  text(last ? '墙的另一边是……' : '你穿过了一层墙' + (G.mode === 'endless' ? '（Level ' + G.depth + ' → ' + (G.depth + 1) + '）' : ''), W / 2, 168, 25, '#ffe9a0', 'center', true);
   text('记忆碎片 ◆ ' + G.fragments + ' · 强化消耗 ' + UPGRADE_COST, W / 2, 204, 14, '#bfe6ff');
   UPGRADES.forEach((u, i) => {
     const y = 238 + i * 96, afford = G.fragments >= UPGRADE_COST;
@@ -1332,14 +1720,29 @@ function drawMenu() {
   text('无 尽 黄 昏', W / 2, 196, 24, '#c9a83c', 'center', true);
   text('你从现实的地板里掉了进来。', W / 2, 442, 15, 'rgba(255,255,255,0.85)');
   text('穿过 3 层后室，找到切入点，活着回去。', W / 2, 466, 15, 'rgba(255,255,255,0.85)');
-  text('摇杆移动 · 按住奔跑（会引来窃皮者）', W / 2, 494, 13, 'rgba(255,255,255,0.6)');
-  text('手电照笑脸/派对客 · 声波躲墙后 · 别背对卡片人', W / 2, 516, 13, 'rgba(255,255,255,0.6)');
-  drawMusicRow(532);
+  text('左半屏落指移动 · 推满奔跑（会引来窃皮者）', W / 2, 490, 13, 'rgba(255,255,255,0.6)');
+  text('手电照笑脸/派对客 · 声波躲墙后 · 别背对卡片人', W / 2, 512, 13, 'rgba(255,255,255,0.6)');
+  drawMusicRow(524);
   text(G.muted ? '🔇' : '🔊', W - 30, 32, 17, '#fff');
   const has = !!loadSave();
-  menuBtn(W / 2 - 120, 612, 240, 54, has ? '继续下沉' : '掉 进 去', true);
-  if (has) menuBtn(W / 2 - 120, 676, 240, 46, '重新开始', false);
-  if (G.toastT > 0) text(G.toast, W / 2, 604, 12.5, '#ffe9a0');
+  menuBtn(W / 2 - 120, 598, 240, 52, has ? '继续下沉' : '掉 进 去', true);
+  // 无尽下沉（通关解锁）+ 记忆银行
+  const un = G.meta.endlessUnlocked;
+  ctx.fillStyle = un ? 'rgba(140,90,200,0.35)' : 'rgba(255,255,255,0.07)';
+  rr(28, 660, 176, 48, 13); ctx.fill();
+  ctx.strokeStyle = un ? '#b48ce8' : 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1.6;
+  rr(28, 660, 176, 48, 13); ctx.stroke();
+  text(un ? '无尽下沉' : '🔒 无尽下沉', 116, 677, 16,
+       un ? '#e6d4ff' : 'rgba(255,255,255,0.45)', 'center', true);
+  text(un ? (G.meta.deepest >= 0 ? '最深 Level ' + G.meta.deepest : '层数无限·实体递增')
+          : '通关 3 层解锁', 116, 697, 11, 'rgba(255,255,255,0.55)');
+  ctx.fillStyle = 'rgba(201,168,60,0.22)';
+  rr(216, 660, 176, 48, 13); ctx.fill();
+  ctx.strokeStyle = '#c9a83c'; rr(216, 660, 176, 48, 13); ctx.stroke();
+  text('记忆银行', 304, 677, 16, '#ffe9a0', 'center', true);
+  text('◆ ' + G.meta.bank + ' 碎片 · 永久增益', 304, 697, 11, 'rgba(255,255,255,0.6)');
+  if (has) text('重新开始（清存档）', W / 2, 726, 12, 'rgba(255,255,255,0.5)');
+  if (G.toastT > 0) text(G.toast, W / 2, 590, 12.5, '#ffe9a0');
 }
 function drawEnding() {
   const escape = G.ending === 'escape';
@@ -1368,8 +1771,14 @@ function drawEnding() {
   }
   const c = escape ? '#1d3a26' : 'rgba(255,255,255,0.75)';
   text('用时 ' + Math.floor(G.stats.time / 60) + ' 分 ' + Math.floor(G.stats.time % 60) + ' 秒'
-       + ' · 碎片 ' + G.stats.frags + ' · 受击 ' + G.stats.hits, W / 2, 548, 14, c);
-  menuBtn(W / 2 - 120, 590, 240, 56, '再掉进去一次', true);
+       + ' · 碎片 ' + G.stats.frags + ' · 受击 ' + G.stats.hits
+       + (G.mode === 'endless' ? ' · 到达 Level ' + G.depth : ''), W / 2, 532, 14, c);
+  text('◆ ' + G.banked + ' 碎片已存入记忆银行（存款 ' + G.meta.bank + '）'
+       + (escape ? ' · 无尽下沉已解锁！' : ''), W / 2, 560, 13.5,
+       escape ? '#1d3a26' : '#ffe9a0', 'center', true);
+  menuBtn(W / 2 - 120, 584, 240, 52, '再掉进去一次', true);
+  menuBtn(28, 648, 176, 48, G.meta.endlessUnlocked ? '无尽下沉' : '🔒 无尽下沉', false);
+  menuBtn(216, 648, 176, 48, '记忆银行', false);
 }
 
 /* ---------- 输入 ---------- */
@@ -1377,24 +1786,36 @@ function tap(x, y) {
   ensureAudio(); if (AC && AC.resume) AC.resume();
   if (G.state === 'menu') {
     if (Math.hypot(x - (W - 30), y - 32) < 26) { toggleMute(); return; }
-    if (musicRowTap(x, y, 532)) return;
+    if (musicRowTap(x, y, 524)) return;
     const has = !!loadSave();
-    if (y > 612 && y < 666 && Math.abs(x - W / 2) < 120) {
+    if (y > 598 && y < 650 && Math.abs(x - W / 2) < 120) {
       if (has) continueRun(); else newRun(); return;
     }
-    if (has && y > 676 && y < 722 && Math.abs(x - W / 2) < 120) newRun();
+    if (y > 660 && y < 708 && x > 28 && x < 204) { newEndless(); return; }
+    if (y > 660 && y < 708 && x > 216 && x < 392) { G.state = 'meta'; return; }
+    if (has && y > 712 && Math.abs(x - W / 2) < 110) newRun();
+    return;
+  }
+  if (G.state === 'meta') {
+    for (let i = 0; i < PERKS.length; i++) {
+      const yy = 196 + i * 108;
+      if (x > 40 && x < W - 40 && y > yy && y < yy + 92) { buyPerk(PERKS[i].id); return; }
+    }
+    if (y > 540 && y < 594 && Math.abs(x - W / 2) < 110) G.state = 'menu';
     return;
   }
   if (G.state === 'ending') {
-    if (y > 590 && y < 646 && Math.abs(x - W / 2) < 120) newRun();
+    if (y > 584 && y < 636 && Math.abs(x - W / 2) < 120) newRun();
+    else if (y > 648 && y < 696 && x > 28 && x < 204) newEndless();
+    else if (y > 648 && y < 696 && x > 216 && x < 392) G.state = 'meta';
     return;
   }
   if (G.state === 'pause') {
-    if (musicRowTap(x, y, 640)) return;
+    if (musicRowTap(x, y, 626)) return;
     if (Math.abs(x - W / 2) < 110) {
-      if (y > 446 && y < 498) G.state = 'play';
-      else if (y > 512 && y < 564) newRun();
-      else if (y > 578 && y < 630) { G.state = 'menu'; }
+      if (y > 462 && y < 508) G.state = 'play';
+      else if (y > 516 && y < 562) newRun();
+      else if (y > 570 && y < 616) { G.state = 'menu'; }
     }
     return;
   }
@@ -1407,13 +1828,24 @@ function tap(x, y) {
     return;
   }
   if (G.state === 'play') {
+    if (G.tutorial && x > W - 92 && x < W - 36 && y > 206 && y < 236) {
+      finishTutorial(); toast('涂鸦被你擦掉了。'); return;
+    }
     if (Math.hypot(x - (W - 30), y - 52) < 24) { G.state = 'pause'; return; }
     if (Math.hypot(x - (W - 30), y - 18) < 22) { toggleMute(); return; }
-    for (let i = 0; i < 4; i++) {
-      const bx = W / 2 - 104 + i * 54;
-      if (x > bx && x < bx + 48 && y > H - 64 && y < H - 16) { useItem(i); return; }
+    const cap = backpackCap(), slotW = cap > 4 ? 46 : 54;
+    for (let i = 0; i < cap; i++) {
+      const bx = W / 2 - cap * slotW / 2 + i * slotW + 3;
+      if (x > bx && x < bx + slotW - 6 && y > H - 64 && y < H - 16) { useItem(i); return; }
     }
   }
+}
+function joyInput(dx, dy) { // 浮动摇杆：推满（>=0.92）自动奔跑
+  const m = Math.hypot(dx, dy);
+  if (m > 1) { dx /= m; dy /= m; }
+  G.input.x = dx; G.input.y = dy;
+  G.input.run = G.runHeld || Math.min(1, m) >= 0.92;
+  return G.input.run;
 }
 function init() {
   const cv = document.getElementById('cv');
@@ -1435,8 +1867,11 @@ function init() {
     const [x, y] = pos(e); pointers.set(e.pointerId, { x, y });
     ensureAudio(); if (AC && AC.resume) AC.resume();
     if (G.state === 'play') {
-      if (Math.hypot(x - (W - 66), y - (H - 150)) < 52) { G.input.run = true; pointers.get(e.pointerId).run = true; return; }
-      if (x < W * 0.62 && y > H * 0.42 && !(y > H - 70)) {
+      if (Math.hypot(x - (W - 66), y - (H - 150)) < 52) {
+        G.runHeld = true; G.input.run = true; pointers.get(e.pointerId).run = true; return; }
+      // 浮动摇杆：左半屏任意处落指生成（避开顶部 HUD 与底部背包/引导跳过键）
+      if (x < W / 2 && y > 92 && y < H - 72 &&
+          !(G.tutorial && x > W - 92 && y > 206 && y < 236)) {
         G.joy = { ox: x, oy: y, id: e.pointerId }; return;
       }
     }
@@ -1445,17 +1880,14 @@ function init() {
   cv.addEventListener('pointermove', e => {
     if (!pointers.has(e.pointerId)) return;
     const [x, y] = pos(e);
-    if (G.joy && G.joy.id === e.pointerId) {
-      let dx = (x - G.joy.ox) / 46, dy = (y - G.joy.oy) / 46;
-      const m = Math.hypot(dx, dy);
-      if (m > 1) { dx /= m; dy /= m; }
-      G.input.x = dx; G.input.y = dy;
-    }
+    if (G.joy && G.joy.id === e.pointerId)
+      joyInput((x - G.joy.ox) / 46, (y - G.joy.oy) / 46);
   });
   const release = e => {
     const rec = pointers.get(e.pointerId); pointers.delete(e.pointerId);
-    if (rec && rec.run) G.input.run = false;
-    if (G.joy && G.joy.id === e.pointerId) { G.joy = null; G.input.x = 0; G.input.y = 0; }
+    if (rec && rec.run) { G.runHeld = false; if (!G.joy) G.input.run = false; }
+    if (G.joy && G.joy.id === e.pointerId) {
+      G.joy = null; G.input.x = 0; G.input.y = 0; G.input.run = G.runHeld; }
   };
   cv.addEventListener('pointerup', release);
   cv.addEventListener('pointercancel', release);
@@ -1466,7 +1898,7 @@ function init() {
     if (G.joy) return;
     G.input.x = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
     G.input.y = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
-    G.input.run = !!keys['shift'];
+    G.runHeld = !!keys['shift']; G.input.run = G.runHeld;
   }
   let last = performance.now();
   const frame = now => {
@@ -1478,7 +1910,9 @@ function init() {
 }
 if (typeof document !== 'undefined' && document.getElementById) init();
 
-const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, CODEX, TRACKS, MUSIC_MODES,
+const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, CODEX, TRACKS, MUSIC_MODES, PERKS,
+  TUTORIAL_STEPS, codexText, backpackCap, levelLabel, crisisLevel, spatialize,
+  joyInput, newEndless, buyPerk, loadMeta, saveMeta, finishTutorial,
   resolveTrack, setMusicMode, loadMusicMode, syncMusic, toggleMute, musicState, musicWarp, update, draw, newRun, continueRun,
   buildLevel, useItem, chooseUpgrade, endGame, genMaze, bfsDist, tileAt, los,
   loadSave, saveGame, visionR, tap,
