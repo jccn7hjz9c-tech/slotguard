@@ -56,7 +56,7 @@ const PERKS = [
 ];
 const META_KEY = 'backrooms_meta';
 function defaultMeta() { return { bank: 0, perks: {}, endlessUnlocked: false,
-  deepest: -1, tutorialDone: false, escapes: 0, runs: 0 }; }
+  deepest: -1, tutorialDone: false, escapes: 0, runs: 0, cgMode: 'full' }; }
 function loadMeta() {
   try { const m = JSON.parse(localStorage.getItem(META_KEY) || 'null');
     if (m && typeof m === 'object') return Object.assign(defaultMeta(), m,
@@ -99,7 +99,7 @@ function codexText(kind) { // 理智低时图鉴文字扭曲并多出隐藏句
 }
 
 const G = {
-  state: 'menu', // menu | play | pause | upgrade | ending | meta
+  state: 'menu', // menu | play | pause | upgrade | ending | meta | cg
   mode: 'story', depth: 0, // story 三层通关 / endless 无尽下沉（depth 为绝对层数）
   level: 0, time: 0, seed: 1, rng: Math.random,
   grid: [], cols: 0, rows: 0, explored: null,
@@ -114,6 +114,7 @@ const G = {
   muted: false, musicMode: 'auto', started: false, stats: { time: 0, frags: 0, hits: 0 },
   meta: null, tutorial: null, crisis: 0, crisisPan: 0, heartT: 0,
   linkCool: 0, settled: 0, banked: 0,
+  cg: null, pendingUpgrade: 0, pendingEscape: 0, musicLevel: 0,
 };
 G.meta = loadMeta();
 function backpackCap() { return 4 + (G.meta && G.meta.perks.bag ? 1 : 0); }
@@ -224,6 +225,7 @@ function freeTiles(rng, minD, dist, used) {
 function buildLevel(level, seed, depth) {
   const L = LEVELS[level];
   G.level = level; G.depth = (depth === undefined ? level : depth);
+  G.musicLevel = level;
   G.cols = L.cols; G.rows = L.rows;
   G.rng = mulberry(seed * 7919 + level * 104729 + 13);
   G.grid = genMaze(L.cols, L.rows, G.rng);
@@ -346,6 +348,7 @@ function resetRunState(seed) {
   G.upgrades = { tolerance: 0, agility: 0, perception: 0 };
   G.stats = { time: 0, frags: 0, hits: 0 }; G.ending = '';
   G.settled = 0; G.banked = 0; G.crisis = 0;
+  G.cg = null; G.pendingUpgrade = 0; G.pendingEscape = 0;
   G.meta.runs++; saveMeta();
 }
 function newRun(seed) {
@@ -383,7 +386,9 @@ function saveGame() {
     seed: G.seed, level: G.level, mode: G.mode, depth: G.depth,
     sanity: G.sanity, hp: G.hp,
     fragments: G.fragments, backpack: G.backpack, upgrades: G.upgrades,
-    stats: G.stats, seen: G.seen, musicMode: G.musicMode })); } catch (e) {}
+    stats: G.stats, seen: G.seen, musicMode: G.musicMode,
+    pendingUpgrade: G.pendingUpgrade ? 1 : 0,
+    pendingEscape: G.pendingEscape ? 1 : 0 })); } catch (e) {}
 }
 function loadSave() {
   try { const s = localStorage.getItem(SAVE_KEY);
@@ -400,7 +405,13 @@ function continueRun() {
   G.tutorial = null; G.settled = 0; G.banked = 0;
   const depth = (s.depth === undefined ? clamp(s.level, 0, 2) : Math.max(0, s.depth | 0));
   buildLevel(G.mode === 'endless' ? depth % 3 : clamp(s.level, 0, 2), G.seed, depth);
-  G.state = 'play'; G.started = true;
+  G.started = true;
+  // CG 中途杀进程：待升级直接弹三选一（不重播 CG），待逃脱重播逃脱 CG
+  G.cg = null;
+  G.pendingUpgrade = s.pendingUpgrade ? 1 : 0;
+  G.pendingEscape = s.pendingEscape ? 1 : 0;
+  if (G.pendingEscape) startCg('escape');
+  else G.state = G.pendingUpgrade ? 'upgrade' : 'play';
   return true;
 }
 
@@ -436,7 +447,11 @@ function chooseUpgrade(id) {
     G.fragments -= UPGRADE_COST; G.upgrades[id]++;
     toast('记忆沉淀：' + UPGRADES.find(u => u.id === id).name + ' Lv.' + G.upgrades[id]);
   }
-  if (G.mode === 'story' && G.level >= 2) { endGame('escape'); return true; }
+  if (G.mode === 'story' && G.level >= 2) {
+    G.pendingUpgrade = 0; G.pendingEscape = 1; saveGame(); // 先存档再播逃脱 CG
+    startCg('escape'); return true;
+  }
+  G.pendingUpgrade = 0;
   G.sanity = clamp(G.sanity + 25, 0, 100); G.hp = clamp(G.hp + 20, 0, 100);
   if (G.mode === 'endless') {
     const nd = G.depth + 1;
@@ -448,6 +463,7 @@ function chooseUpgrade(id) {
 }
 function endGame(kind) {
   G.ending = kind; G.state = 'ending'; G.crisis = 0;
+  G.cg = null; G.pendingUpgrade = 0; G.pendingEscape = 0;
   if (!G.settled) { // 结算：剩余碎片存入记忆银行（只结一次）
     G.settled = 1;
     G.banked = G.fragments;
@@ -466,6 +482,83 @@ function buyPerk(id) {
   G.meta.bank -= perk.cost; G.meta.perks[id] = 1; saveMeta();
   toast('永久增益解锁：' + perk.name); sfx('frag');
   return true;
+}
+
+
+/* ---------- 通关 CG 过渡（纯程序动画，零外部素材） ----------
+   衔接：踩切入点 → 先存档（pendingUpgrade/pendingEscape 标记）→ CG → 升级三选一 → 下层；
+   逃脱在最后一次升级选择后播 CG → 结算。CG 中途杀进程，重启直接进三选一/重播逃脱 CG。
+   设置完整/简短/关闭存 meta.cgMode；0.5s 后点任意处跳过（首次也可跳）。 */
+const CG_MODES = ['full', 'brief', 'off'];
+const CG_DEFS = {
+  l0l1:   { dur: 3.5, next: 1, acts: [
+    [0,   '现实的胶水正在失效。', 'cgTear'],
+    [1.2, '你掉进了地板的夹缝。', 'cgFall'],
+    [2.3, '欢迎来到混凝土仓库。', 'cgMetal']] },
+  l1l2:   { dur: 4, next: 2, acts: [
+    [0,   '空气开始变得滚烫。', 'cgBoil'],
+    [1.4, '压强正在上升。', 'cgSqueeze'],
+    [2.7, '高温管廊区。', 'cgValve']] },
+  escape: { dur: 5, next: -1, acts: [
+    [0,   '那是……出口？', 'cgChord'],
+    [1.8, '别回头，跑！', 'cgWind'],
+    [3.4, '你醒了。', 'cgBird']] },
+  endless:{ dur: 1.2, next: null, acts: [
+    [0,    '', 'cgTape'],
+    [0.85, '', 'cgLand']] },
+};
+function cgMode() {
+  return (G.meta && CG_MODES.includes(G.meta.cgMode)) ? G.meta.cgMode : 'full';
+}
+function setCgMode(mode) {
+  if (!CG_MODES.includes(mode)) return false;
+  G.meta.cgMode = mode; saveMeta();
+  return true;
+}
+function startCg(kind) {
+  const def = CG_DEFS[kind]; if (!def) return false;
+  // 音乐在 CG 期间就交叉淡化到下一层（逃脱淡出到无音乐）
+  G.musicLevel = kind === 'endless' ? (G.depth + 1) % 3 : def.next;
+  syncMusic();
+  if (cgMode() === 'off') { finishCg(kind); return false; }
+  const brief = cgMode() === 'brief' && kind !== 'endless';
+  G.cg = { kind, t: 0, dur: brief ? 0.8 : def.dur, brief,
+           seed: (G.seed * 31 + G.depth * 131 + G.level * 17 + 7) % 9973,
+           fired: [] };
+  G.state = 'cg'; G.joy = null; G.runHeld = false;
+  G.input.x = 0; G.input.y = 0; G.input.run = false; G.crisis = 0;
+  if (brief) sfx('noclip');
+  return true;
+}
+function finishCg(kind) {
+  const k = (G.cg && G.cg.kind) || kind;
+  G.cg = null;
+  if (k === 'escape') {
+    endGame('escape');
+    G.musicLevel = 0; syncMusic(); // 结算页音乐盒缓缓回来
+  } else G.state = 'upgrade';
+  return true;
+}
+function skipCg() {
+  if (G.state !== 'cg' || !G.cg || G.cg.t < 0.5) return false;
+  return finishCg();
+}
+function updateCg(dt) {
+  const cg = G.cg; if (!cg) { G.state = 'upgrade'; return; }
+  cg.t += dt;
+  if (!cg.brief) {
+    const acts = CG_DEFS[cg.kind].acts;
+    acts.forEach((a, i) => {
+      if (!cg.fired[i] && cg.t >= a[0]) { cg.fired[i] = 1; sfx(a[2]); }
+    });
+  }
+  if (cg.t >= cg.dur) finishCg();
+}
+function cgCaption() {
+  const cg = G.cg; if (!cg || cg.brief) return '';
+  let cap = '';
+  for (const a of CG_DEFS[cg.kind].acts) if (cg.t >= a[0]) cap = a[1];
+  return cap;
 }
 
 /* 危机感知：最近威胁距离/状态 -> 0..1（心跳+音乐压暗+暗角脉动） */
@@ -532,6 +625,7 @@ function update(dt) {
   musicTick();
   if (G.toastT > 0) G.toastT -= dt;
   if (G.bannerT > 0) G.bannerT -= dt;
+  if (G.state === 'cg') { updateCg(dt); return; }
   if (G.state !== 'play') return;
   const L = LEVELS[G.level], p = G.player;
   G.stats.time += dt;
@@ -629,9 +723,12 @@ function update(dt) {
         edy = wrapDelta(p.y, G.exit.y, G.rows * TILE);
   if (edx * edx + edy * edy < 30 * 30) {
     sfx('noclip');
-    if (G.level >= 2) { G.state = 'upgrade'; banner('你穿过了最后一层墙……'); }
-    else G.state = 'upgrade';
-    saveGame(); return;
+    G.pendingUpgrade = 1; saveGame(); // 先存档（待升级标记）再播 CG
+    if (G.mode === 'endless') startCg('endless');
+    else if (G.level === 0) startCg('l0l1');
+    else if (G.level === 1) startCg('l1l2');
+    else { G.state = 'upgrade'; banner('你穿过了最后一层墙……'); }
+    return;
   }
   if (G.sanity <= 0) endGame('madness');
   else if (G.hp <= 0) endGame('taken');
@@ -871,7 +968,8 @@ function loadMusicMode() {
   return G.musicMode;
 }
 function syncMusic() { // 期望曲目变化时交叉淡化切换；无 AudioContext 时只记状态
-  const want = resolveTrack(G.musicMode, G.level);
+  const want = (G.musicMode === 'auto' && G.musicLevel === -1) ? -1
+    : resolveTrack(G.musicMode, G.musicLevel === undefined ? G.level : G.musicLevel);
   if (want === MUS.current) return MUS.current;
   const oldBus = MUS.bus;
   MUS.current = want; MUS.step = 0; MUS.bus = null;
@@ -1087,6 +1185,27 @@ function sfx(name, opts) {
     tone(58, 0.16, 'sine', 0.16, 36, opts);
     setTimeout(() => tone(52, 0.13, 'sine', 0.11, 34, opts), 150); }
   else if (name === 'wrench') { noiseHit(0.18, 0.18, 900); tone(180, 0.25, 'square', 0.06, 90); }
+  /* CG 合成音效 */
+  else if (name === 'cgTear') { noiseHit(1.1, 0.13, 3200); noiseHit(0.7, 0.08, 900); }
+  else if (name === 'cgFall') { tone(660, 1.05, 'sine', 0.07, 82);
+    noiseHit(0.9, 0.05, 1400); setTimeout(() => sfx('heart'), 620); }
+  else if (name === 'cgMetal') { [412, 977, 1651].forEach((f, i) =>
+    setTimeout(() => tone(f, 1.6, 'sine', 0.045 / (i + 1)), i * 90));
+    tone(118, 0.8, 'sine', 0.07, 70); }
+  else if (name === 'cgBoil') { tone(100, 1.4, 'sine', 0.1, 96); noiseHit(1.3, 0.045, 700);
+    [0, 260, 520, 840].forEach((ms, i) =>
+      setTimeout(() => tone(300 + i * 130, 0.16, 'sine', 0.05, 720 + i * 160), ms)); }
+  else if (name === 'cgSqueeze') { noiseHit(1.25, 0.09, 2600);
+    tone(72, 1.25, 'sawtooth', 0.06, 54); }
+  else if (name === 'cgValve') { noiseHit(0.9, 0.14, 3200); tone(196, 0.7, 'square', 0.05, 98); }
+  else if (name === 'cgChord') [392, 494, 587, 784].forEach((f, i) =>
+    setTimeout(() => tone(f, 1.7, 'triangle', 0.06), i * 130));
+  else if (name === 'cgWind') { noiseHit(1.5, 0.12, 1800); tone(440, 1.4, 'sine', 0.04, 1180); }
+  else if (name === 'cgBird') { [1568, 2093, 1760, 2349].forEach((f, i) =>
+    setTimeout(() => tone(f, 0.22, 'sine', 0.045, f * 1.18), i * 240));
+    noiseHit(1.2, 0.018, 500); }
+  else if (name === 'cgTape') { tone(880, 0.55, 'square', 0.05, 110); noiseHit(0.5, 0.07, 4200); }
+  else if (name === 'cgLand') { tone(64, 0.5, 'sine', 0.18, 32); noiseHit(0.3, 0.1, 400); }
 }
 
 /* ---------- 绘制 ---------- */
@@ -1106,6 +1225,7 @@ function draw() {
   if (G.state === 'menu') return drawMenu();
   if (G.state === 'meta') return drawMeta();
   if (G.state === 'ending') return drawEnding();
+  if (G.state === 'cg') return drawCg();
   drawWorld();
   drawHUD();
   if (G.state === 'pause') drawPause();
@@ -1606,23 +1726,24 @@ function drawHUD() {
 function dimPanel() { ctx.fillStyle = 'rgba(4,3,1,0.78)'; ctx.fillRect(0, 0, W, H); }
 function drawPause() {
   dimPanel();
-  text('暂停', W / 2, 92, 32, '#ffe9a0', 'center', true);
-  text('荧光灯还在响。它没有停。', W / 2, 124, 13.5, 'rgba(255,255,255,0.7)');
-  text('— 实体图鉴 —' + (G.sanity < 40 ? '（字在动……）' : ''), W / 2, 152, 15, '#c9a83c', 'center', true);
+  text('暂停', W / 2, 64, 30, '#ffe9a0', 'center', true);
+  text('荧光灯还在响。它没有停。', W / 2, 94, 13.5, 'rgba(255,255,255,0.7)');
+  text('— 实体图鉴 —' + (G.sanity < 40 ? '（字在动……）' : ''), W / 2, 120, 15, '#c9a83c', 'center', true);
   Object.keys(CODEX).forEach((k, i) => {
-    const y = 182 + i * 54, got = G.seen[k], ct = codexText(k);
+    const y = 146 + i * 48, got = G.seen[k], ct = codexText(k);
     text(got ? ct.name : '？？？', 40, y, 15,
          got ? '#ffe9a0' : 'rgba(255,255,255,0.4)', 'left', true);
     if (got) {
-      text(ct.desc, 40, y + 19, 11.5, 'rgba(255,255,255,0.82)', 'left');
-      text(ct.hidden || ct.lore, 40, y + 37, 11,
+      text(ct.desc, 40, y + 18, 11.5, 'rgba(255,255,255,0.82)', 'left');
+      text(ct.hidden || ct.lore, 40, y + 34, 11,
            ct.hidden ? 'rgba(255,120,100,0.95)' : 'rgba(255,233,160,0.55)', 'left');
     }
   });
-  menuBtn(W / 2 - 110, 462, 220, 46, '继续探索', true);
-  menuBtn(W / 2 - 110, 516, 220, 46, '重新开始', false);
-  menuBtn(W / 2 - 110, 570, 220, 46, '回到标题', false);
-  drawMusicRow(626);
+  menuBtn(W / 2 - 110, 404, 220, 44, '继续探索', true);
+  menuBtn(W / 2 - 110, 456, 220, 44, '重新开始', false);
+  menuBtn(W / 2 - 110, 508, 220, 44, '回到标题', false);
+  drawMusicRow(558);
+  drawCgRow(630);
 }
 function drawMeta() {
   const grd = ctx.createLinearGradient(0, 0, 0, H);
@@ -1698,6 +1819,446 @@ function musicRowTap(x, y, rowY) {
   }
   return false;
 }
+
+/* ---------- CG 绘制：粒子/形变/伪3D 程序动画 ---------- */
+const cgSeg = (t, a, b) => clamp((t - a) / (b - a), 0, 1);
+const cgEase = p => p * p * (3 - 2 * p);
+const cgLerp = (a, b, p) => a + (b - a) * p;
+function cgRand(seed, i) { return mulberry(seed * 131 + i * 7919 + 13)(); }
+function cgFigure(x, y, s, color, runPh) { // 小小的人影（坠落/奔跑共用）
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 3.4 * s;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(x, y - 16 * s, 6 * s, 0, 6.29); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x, y - 10 * s); ctx.lineTo(x, y + 8 * s); ctx.stroke();
+  const sw = runPh === undefined ? 0.5 : Math.sin(runPh);
+  ctx.beginPath();
+  ctx.moveTo(x, y - 6 * s); ctx.lineTo(x - (10 + sw * 6) * s, y + 2 * s);
+  ctx.moveTo(x, y - 6 * s); ctx.lineTo(x + (10 - sw * 6) * s, y + 2 * s);
+  ctx.moveTo(x, y + 8 * s); ctx.lineTo(x - (7 + sw * 7) * s, y + 22 * s);
+  ctx.moveTo(x, y + 8 * s); ctx.lineTo(x + (7 - sw * 7) * s, y + 22 * s);
+  ctx.stroke();
+}
+function cgCaptionDraw() {
+  const cg = G.cg, cap = cgCaption(); if (!cap) return;
+  const acts = CG_DEFS[cg.kind].acts;
+  let a0 = 0; for (const a of acts) if (cg.t >= a[0]) a0 = a[0];
+  const alpha = clamp((cg.t - a0) / 0.35, 0, 1);
+  ctx.globalAlpha = alpha * 0.55; ctx.fillStyle = '#000';
+  ctx.fillRect(0, H - 118, W, 40); ctx.globalAlpha = alpha;
+  text(cap, W / 2, H - 98, 19, '#fff2cf', 'center', true);
+  ctx.globalAlpha = 1;
+}
+function drawCgBrief() {
+  const cg = G.cg, p = cg.t / cg.dur;
+  const theme = cg.kind === 'escape' ? '#bfe3c8'
+    : LEVELS[CG_DEFS[cg.kind].next].wall;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  const alpha = Math.sin(Math.PI * clamp(p, 0, 1));
+  ctx.globalAlpha = alpha;
+  const label = cg.kind === 'escape' ? '前 厅'
+    : LEVELS[CG_DEFS[cg.kind].next].sub;
+  text(label, W / 2, H / 2 - 14, 26, theme, 'center', true);
+  ctx.fillStyle = theme; ctx.fillRect(W / 2 - 60, H / 2 + 16, 120, 2);
+  ctx.globalAlpha = 1;
+}
+function cgSceneL0L1(t, seed) {
+  if (t < 1.2) { // 幕一：壁纸剥离露混凝土
+    const p = cgEase(cgSeg(t, 0, 1.2));
+    ctx.fillStyle = '#4a4f57'; ctx.fillRect(0, 0, W, H); // 混凝土
+    for (let i = 0; i < 26; i++) { // 混凝土污渍与裂纹
+      const x = cgRand(seed, i) * W, y = cgRand(seed, i + 40) * H;
+      ctx.fillStyle = 'rgba(30,33,38,0.35)';
+      ctx.beginPath(); ctx.arc(x, y, 8 + cgRand(seed, i + 80) * 30, 0, 6.29); ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(20,22,26,0.45)'; ctx.lineWidth = 1.4;
+    for (let i = 0; i < 5; i++) {
+      let x = W / 2 + (cgRand(seed, i + 120) - 0.5) * 160, y = cgRand(seed, i + 140) * 200;
+      ctx.beginPath(); ctx.moveTo(x, y);
+      for (let j = 0; j < 5; j++) { x += (cgRand(seed, i * 9 + j) - 0.5) * 30; y += 42; ctx.lineTo(x, y); }
+      ctx.stroke();
+    }
+    const tear = 12 + p * W * 0.58; // 撕口宽度
+    for (const side of [-1, 1]) {
+      const edge = W / 2 + side * tear / 2;
+      const x0 = side < 0 ? 0 : edge, wdt = side < 0 ? edge : W - edge;
+      if (wdt <= 0) continue;
+      ctx.fillStyle = '#c8b15c'; ctx.fillRect(x0, 0, wdt, H);
+      ctx.fillStyle = 'rgba(110,95,36,0.55)';
+      for (let x = x0 + 8; x < x0 + wdt; x += 34) ctx.fillRect(x, 0, 7, H);
+      ctx.fillStyle = 'rgba(224,203,125,0.8)';
+      for (let y = 30; y < H; y += 64)
+        for (let x = x0 + 22; x < x0 + wdt - 6; x += 34) {
+          ctx.beginPath(); ctx.moveTo(x, y - 9); ctx.lineTo(x + 7, y);
+          ctx.lineTo(x, y + 9); ctx.lineTo(x - 7, y); ctx.closePath(); ctx.fill();
+        }
+      // 卷起的壁纸边（锯齿撕口 + 内侧阴影）
+      ctx.fillStyle = '#e8d894'; ctx.beginPath();
+      ctx.moveTo(edge, 0);
+      for (let y = 0; y <= H; y += 46)
+        ctx.lineTo(edge + side * (6 + p * 15 + cgRand(seed, y) * 10), y + 23),
+        ctx.lineTo(edge, y + 46);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(60,48,10,0.45)';
+      ctx.fillRect(side < 0 ? edge - 5 : edge, 0, 5, H);
+    }
+    for (let i = 0; i < 40; i++) { // 剥落的灰尘纸屑
+      const x = W / 2 + (cgRand(seed, i + 200) - 0.5) * tear;
+      const y = ((cgRand(seed, i + 240) * H + t * (60 + cgRand(seed, i) * 90)) % H);
+      ctx.fillStyle = 'rgba(232,216,148,' + (0.25 + cgRand(seed, i + 280) * 0.5) + ')';
+      ctx.fillRect(x, y, 3, 5);
+    }
+    ctx.fillStyle = 'rgba(255,240,190,' + (0.75 * (Math.random() < 0.1 ? 0.3 : 1)) + ')';
+    ctx.fillRect(W / 2 - 52, 96, 104, 8); // 荧光灯
+  } else if (t < 2.3) { // 幕二：穿墙坠落，黑暗吞噬
+    const p = cgSeg(t, 1.2, 2.3);
+    ctx.fillStyle = '#020202'; ctx.fillRect(0, 0, W, H);
+    const lw = 150 * (1 - p) + 8, lh = 12 * (1 - p) + 2;
+    const grd = ctx.createRadialGradient(W / 2, 130, 4, W / 2, 130, 240);
+    grd.addColorStop(0, 'rgba(255,232,160,' + (0.5 * (1 - p)) + ')');
+    grd.addColorStop(1, 'rgba(255,232,160,0)');
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,240,190,' + (1 - p) + ')';
+    ctx.fillRect(W / 2 - lw / 2, 124, lw, lh);
+    ctx.strokeStyle = 'rgba(200,190,150,0.35)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 34; i++) { // 上升的速度线 = 坠落
+      const x = cgRand(seed, i + 300) * W;
+      const y = ((cgRand(seed, i + 340) * H - t * 620) % H + H) % H;
+      ctx.globalAlpha = 0.12 + p * 0.4;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 26 + p * 60); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    cgFigure(W / 2 + Math.sin(t * 3) * 8, 300 + p * 190, 1.25,
+             'rgba(230,220,190,' + (1 - p * 0.55) + ')');
+  } else { // 幕三：工业冷光亮起
+    const p = cgEase(cgSeg(t, 2.3, 3.5));
+    const flick = p < 0.55 && Math.random() < 0.35 ? 0.25 : 1;
+    ctx.fillStyle = '#14171c'; ctx.fillRect(0, 0, W, H);
+    const bw = cgLerp(90, 210, p), bh = cgLerp(150, 330, p);
+    const bx = W / 2 - bw / 2, by = 330 - bh / 2;
+    ctx.fillStyle = '#23272e'; // 后墙
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#2c3038'; // 地面
+    ctx.beginPath(); ctx.moveTo(0, H); ctx.lineTo(bx, by + bh);
+    ctx.lineTo(bx + bw, by + bh); ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#1e2229'; // 侧墙
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(bx, by); ctx.lineTo(bx, by + bh);
+    ctx.lineTo(0, H); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(W, 0); ctx.lineTo(bx + bw, by);
+    ctx.lineTo(bx + bw, by + bh); ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(130,141,158,0.5)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 5; i++) {
+      const s = 1 - i * 0.17, w = 400 * s, h = 560 * s;
+      ctx.strokeRect(W / 2 - w / 2, 330 - h / 2, w, h);
+    }
+    for (const side of [-1, 1]) // 蓝色灯带
+      for (let i = 0; i < 4; i++) {
+        const s = 1 - i * 0.2;
+        ctx.fillStyle = 'rgba(110,180,255,' + (0.85 * flick * p) + ')';
+        ctx.fillRect(W / 2 + side * 196 * s - 3, 330 - 250 * s, 6, 500 * s);
+      }
+    const grd = ctx.createRadialGradient(W / 2, 300, 10, W / 2, 300, 330);
+    grd.addColorStop(0, 'rgba(190,220,255,' + (0.34 * flick * p) + ')');
+    grd.addColorStop(1, 'rgba(190,220,255,0)');
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(220,238,255,' + (flick * p) + ')';
+    ctx.fillRect(W / 2 - 46, 108, 92, 7);
+  }
+}
+function cgSceneL1L2(t, seed) {
+  if (t < 1.4) { // 幕一：积水沸腾倒影变红
+    const p = cgSeg(t, 0, 1.4);
+    ctx.fillStyle = '#101216'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#1a1d22'; ctx.fillRect(0, H * 0.55, W, H * 0.45);
+    ctx.fillStyle = 'rgba(110,180,255,' + (0.5 * (1 - p)) + ')';
+    ctx.fillRect(W / 2 - 46, 108, 92, 7); // 冷光渐弱
+    const grd = ctx.createRadialGradient(W / 2, 520, 8, W / 2, 520, 240);
+    grd.addColorStop(0, 'rgba(255,' + Math.round(120 - p * 60) + ',40,' + (0.25 + p * 0.55) + ')');
+    grd.addColorStop(1, 'rgba(255,60,20,0)');
+    ctx.fillStyle = grd;
+    ctx.beginPath(); ctx.ellipse(W / 2, 520, 190, 86, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = 'rgba(40,46,56,0.85)';
+    ctx.beginPath(); ctx.ellipse(W / 2, 520, 168, 72, 0, 0, 6.29); ctx.fill();
+    ctx.fillStyle = 'rgba(255,90,40,' + (0.18 + p * 0.4) + ')';
+    ctx.beginPath(); ctx.ellipse(W / 2, 520, 168, 72, 0, 0, 6.29); ctx.fill();
+    for (let i = 0; i < 42; i++) { // 沸腾气泡
+      const bx = W / 2 + (cgRand(seed, i + 400) - 0.5) * 300;
+      const cyc = (t * (0.5 + cgRand(seed, i + 440)) + cgRand(seed, i + 480)) % 1;
+      const by = 520 + (cgRand(seed, i + 520) - 0.5) * 110 - cyc * 34;
+      const r = 2 + cyc * (5 + p * 9);
+      ctx.strokeStyle = 'rgba(255,190,140,' + (0.75 * (1 - cyc)) + ')';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath(); ctx.arc(bx, by, r, 0, 6.29); ctx.stroke();
+    }
+    for (let i = 0; i < 16; i++) { // 蒸汽袅袅
+      const x = W / 2 + (cgRand(seed, i + 560) - 0.5) * 260 + Math.sin(t * 2 + i) * 14;
+      const y = 470 - ((t * 46 + cgRand(seed, i + 600) * 260) % 280);
+      ctx.fillStyle = 'rgba(220,225,230,' + (0.05 + p * 0.1) + ')';
+      ctx.beginPath(); ctx.arc(x, y, 20 + cgRand(seed, i) * 26, 0, 6.29); ctx.fill();
+    }
+  } else if (t < 2.7) { // 幕二：管道挤压画面成竖线
+    const p = cgEase(cgSeg(t, 1.4, 2.7));
+    ctx.fillStyle = '#180d05'; ctx.fillRect(0, 0, W, H);
+    const slit = Math.max(3, W * (1 - p) * 0.92);
+    const grd = ctx.createLinearGradient(W / 2 - slit / 2, 0, W / 2 + slit / 2, 0);
+    grd.addColorStop(0, '#7a3c14'); grd.addColorStop(0.5, '#ffb060');
+    grd.addColorStop(1, '#7a3c14');
+    ctx.fillStyle = grd; ctx.fillRect(W / 2 - slit / 2, 0, slit, H);
+    for (const side of [-1, 1]) { // 两侧管道压入
+      const edge = W / 2 + side * slit / 2;
+      const x0 = side < 0 ? 0 : edge, wdt = side < 0 ? edge : W - edge;
+      if (wdt <= 0) continue;
+      for (let row = 0; row < 5; row++) {
+        const y = 60 + row * 138, hh = 104;
+        const pg = ctx.createLinearGradient(0, y, 0, y + hh);
+        pg.addColorStop(0, '#5d3a1e'); pg.addColorStop(0.35, '#ab7442');
+        pg.addColorStop(0.55, '#c98d52'); pg.addColorStop(1, '#3d2513');
+        ctx.fillStyle = pg; ctx.fillRect(x0, y, wdt, hh);
+        ctx.fillStyle = 'rgba(30,17,7,0.8)';
+        for (let x = x0 + 26; x < x0 + wdt - 8; x += 64) {
+          ctx.beginPath(); ctx.arc(x, y + 16, 5, 0, 6.29); ctx.fill();
+          ctx.beginPath(); ctx.arc(x, y + hh - 16, 5, 0, 6.29); ctx.fill();
+        }
+      }
+      ctx.fillStyle = 'rgba(255,170,90,' + (0.25 + p * 0.5) + ')';
+      ctx.fillRect(side < 0 ? edge - 4 : edge, 0, 4, H);
+    }
+    cgFigure(W / 2, 400, 1.3, 'rgba(40,20,8,0.88)');
+    if (p > 0.55) for (let i = 0; i < 22; i++) { // 缝隙喷蒸汽
+      const y = cgRand(seed, i + 640) * H;
+      const len = (p - 0.55) * 260 * (0.4 + cgRand(seed, i + 680));
+      ctx.strokeStyle = 'rgba(240,240,245,' + (0.35 * (p - 0.55) * 2) + ')';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(W / 2, y); ctx.lineTo(W / 2 + (i % 2 ? len : -len), y - 18);
+      ctx.stroke();
+    }
+  } else { // 幕三：炸开，蒸汽散去露管廊
+    const p = cgSeg(t, 2.7, 4);
+    ctx.fillStyle = '#241407'; ctx.fillRect(0, 0, W, H);
+    if (p < 0.16) { ctx.fillStyle = 'rgba(255,230,200,' + (1 - p / 0.16) + ')';
+      ctx.fillRect(0, 0, W, H); }
+    const bw = cgLerp(120, 205, cgEase(p)), bh = cgLerp(190, 320, cgEase(p));
+    const bx = W / 2 - bw / 2, by = 330 - bh / 2;
+    ctx.fillStyle = '#38200f'; ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = '#472b16';
+    ctx.beginPath(); ctx.moveTo(0, H); ctx.lineTo(bx, by + bh);
+    ctx.lineTo(bx + bw, by + bh); ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+    for (const side of [-1, 1]) for (let row = 0; row < 3; row++) {
+      const y = 120 + row * 190;
+      const pg = ctx.createLinearGradient(0, y, 0, y + 74);
+      pg.addColorStop(0, '#5d3a1e'); pg.addColorStop(0.4, '#ab7442');
+      pg.addColorStop(1, '#3d2513');
+      ctx.fillStyle = pg;
+      ctx.beginPath();
+      ctx.moveTo(side < 0 ? 0 : W, y);
+      ctx.lineTo(W / 2 + side * bw / 2, 330 + (y - 330) * 0.42);
+      ctx.lineTo(W / 2 + side * bw / 2, 330 + (y + 74 - 330) * 0.42);
+      ctx.lineTo(side < 0 ? 0 : W, y + 74);
+      ctx.closePath(); ctx.fill();
+    }
+    // 阀门轮
+    ctx.strokeStyle = '#d86a3a'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.arc(W / 2, 330, 44, 0, 6.29); ctx.stroke();
+    ctx.lineWidth = 5;
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 4 + p * 1.4;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 - Math.cos(a) * 44, 330 - Math.sin(a) * 44);
+      ctx.lineTo(W / 2 + Math.cos(a) * 44, 330 + Math.sin(a) * 44);
+      ctx.stroke();
+    }
+    for (let i = 0; i < 30; i++) { // 蒸汽云散开
+      const ang = cgRand(seed, i + 720) * 6.28;
+      const d = cgEase(p) * (90 + cgRand(seed, i + 760) * 230);
+      const x = W / 2 + Math.cos(ang) * d, y = 330 + Math.sin(ang) * d * 1.3;
+      ctx.fillStyle = 'rgba(235,238,242,' + (0.34 * (1 - p)) + ')';
+      ctx.beginPath(); ctx.arc(x, y, 26 + cgRand(seed, i) * 44, 0, 6.29); ctx.fill();
+    }
+    const grd = ctx.createRadialGradient(W / 2, 330, 8, W / 2, 330, 320);
+    grd.addColorStop(0, 'rgba(255,170,90,' + (0.3 * p) + ')');
+    grd.addColorStop(1, 'rgba(255,170,90,0)');
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+  }
+}
+function cgSceneEscape(t, seed) {
+  if (t < 1.8) { // 幕一：白光假门，管道崩成灰烬
+    const p = cgSeg(t, 0, 1.8);
+    ctx.fillStyle = '#150c05'; ctx.fillRect(0, 0, W, H);
+    for (const side of [-1, 1]) for (let row = 0; row < 3; row++) {
+      const y = 110 + row * 200, crumble = p * (30 + row * 26);
+      ctx.fillStyle = 'rgba(122,80,44,' + (0.95 - p * 0.75) + ')';
+      ctx.fillRect(side < 0 ? 0 : W - 92 + crumble, y,
+                   92 - crumble, 66);
+    }
+    const grd = ctx.createRadialGradient(W / 2, 350, 6, W / 2, 350, 300);
+    grd.addColorStop(0, 'rgba(255,250,225,' + (0.55 + p * 0.4) + ')');
+    grd.addColorStop(1, 'rgba(255,240,200,0)');
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#fffbe8';
+    ctx.fillRect(W / 2 - 52, 210, 104, 280); // 门
+    ctx.strokeStyle = 'rgba(201,168,60,0.9)'; ctx.lineWidth = 4;
+    ctx.strokeRect(W / 2 - 52, 210, 104, 280);
+    ctx.fillStyle = '#c9a83c';
+    ctx.beginPath(); ctx.arc(W / 2 + 36, 355, 6, 0, 6.29); ctx.fill();
+    for (let i = 0; i < 56; i++) { // 灰烬粒子飘落
+      const x = cgRand(seed, i + 800) * W + Math.sin(t * 2 + i) * 12;
+      const y = (cgRand(seed, i + 840) * H + t * (36 + cgRand(seed, i) * 60)) % H;
+      ctx.fillStyle = 'rgba(190,180,170,' + (0.2 + cgRand(seed, i + 880) * 0.55) + ')';
+      ctx.fillRect(x, y, 3, 3);
+    }
+    cgFigure(W / 2, 560, 1.1, 'rgba(20,14,6,0.92)');
+  } else if (t < 3.4) { // 幕二：冲向白光
+    const p = cgEase(cgSeg(t, 1.8, 3.4));
+    ctx.fillStyle = '#fff8e2'; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(201,168,60,' + (0.65 * (1 - p)) + ')';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 40; i++) {
+      const a = cgRand(seed, i + 920) * 6.28;
+      const r0 = 60 + p * 320, r1 = r0 + 60 + p * 190;
+      ctx.beginPath();
+      ctx.moveTo(W / 2 + Math.cos(a) * r0, 350 + Math.sin(a) * r0);
+      ctx.lineTo(W / 2 + Math.cos(a) * r1, 350 + Math.sin(a) * r1);
+      ctx.stroke();
+    }
+    const s = cgLerp(1.5, 0.35, p);
+    cgFigure(W / 2, cgLerp(540, 360, p), s, 'rgba(30,22,10,' + (1 - p * 0.85) + ')',
+             t * 13);
+    ctx.fillStyle = 'rgba(255,255,255,' + (p * p) + ')';
+    ctx.fillRect(0, 0, W, H);
+  } else { // 幕三：前厅，你醒了
+    const p = cgEase(cgSeg(t, 3.4, 5));
+    const sky = ctx.createLinearGradient(0, 0, 0, H);
+    sky.addColorStop(0, '#a8d8f0'); sky.addColorStop(0.55, '#d8efdc');
+    sky.addColorStop(1, '#7fb069');
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = 'rgba(255,247,214,0.95)';
+    ctx.beginPath(); ctx.arc(W / 2, 205, 50, 0, 6.29); ctx.fill();
+    const grd = ctx.createRadialGradient(W / 2, 205, 20, W / 2, 205, 260);
+    grd.addColorStop(0, 'rgba(255,244,190,0.65)');
+    grd.addColorStop(1, 'rgba(255,244,190,0)');
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#5d8a4a'; // 草地
+    ctx.beginPath(); ctx.moveTo(0, H); ctx.lineTo(0, 520);
+    ctx.quadraticCurveTo(W / 2, 470, W, 520); ctx.lineTo(W, H);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(46,90,40,0.75)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 90; i++) {
+      const x = cgRand(seed, i + 960) * W;
+      const y = 540 + cgRand(seed, i + 1000) * 180;
+      ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.sin(t * 2 + i) * 4, y - 13 - cgRand(seed, i) * 12);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(40,60,50,0.8)'; ctx.lineWidth = 2.4; // 飞鸟
+    for (let i = 0; i < 5; i++) {
+      const x = ((cgRand(seed, i + 1040) * W + t * (26 + i * 7)) % (W + 80)) - 40;
+      const y = 130 + i * 34 + Math.sin(t * 3 + i * 2) * 7;
+      const flap = Math.sin(t * 9 + i * 2.4) * 6;
+      ctx.beginPath();
+      ctx.moveTo(x - 13, y + flap); ctx.quadraticCurveTo(x - 4, y - 6, x, y);
+      ctx.quadraticCurveTo(x + 4, y - 6, x + 13, y + flap);
+      ctx.stroke();
+    }
+    cgFigure(W / 2, 585, 1.15, 'rgba(29,58,38,0.92)');
+    ctx.fillStyle = 'rgba(255,255,255,' + (1 - p) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+function cgSceneEndless(t, seed) {
+  const nextDepth = G.depth + 1, theme = LEVELS[nextDepth % 3];
+  const hueShift = (seed % 60) - 30;
+  if (t < 0.6) { // 电视卷帘 + RGB 分离
+    const p = t / 0.6;
+    ctx.fillStyle = '#0a0903'; ctx.fillRect(0, 0, W, H);
+    for (let y = 0; y < H; y += 26) { // 卷帘错位带
+      const off = Math.sin(y * 0.05 + t * 34) * 26 * p
+        + (cgRand(seed, y) - 0.5) * 30 * p;
+      ctx.fillStyle = 'hsla(' + (46 + hueShift) + ',52%,'
+        + (12 + cgRand(seed, y + 7) * 16) + '%,0.85)';
+      ctx.fillRect(off - 40, y, W + 80, 24);
+    }
+    for (let i = 0; i < 260; i++) { // 雪花噪点
+      ctx.fillStyle = 'rgba(255,255,255,' + (cgRand(seed, i + 1100) * 0.5) + ')';
+      ctx.fillRect(cgRand(seed, i + 1140) * W, cgRand(seed, i + 1180) * H, 2.4, 2.4);
+    }
+    const label = 'LEVEL ' + nextDepth;
+    const split = 2 + p * 4.5;
+    text(label, W / 2 - split, 356, 44, 'rgba(255,60,60,0.85)', 'center', true);
+    text(label, W / 2 + split, 356, 44, 'rgba(60,220,255,0.85)', 'center', true);
+    text(label, W / 2, 356, 44, '#fff2cf', 'center', true);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    for (let y = 0; y < H; y += 5) ctx.fillRect(0, y, W, 2); // 扫描线
+  } else { // 黑暗坠落，下层标志色定格切入
+    const p = cgSeg(t, 0.6, 1.2);
+    ctx.fillStyle = '#020202'; ctx.fillRect(0, 0, W, H);
+    const grd = ctx.createRadialGradient(W / 2, H + 60, 20, W / 2, H + 60, 560);
+    grd.addColorStop(0, theme.wall);
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.globalAlpha = 0.25 + p * 0.65;
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+    const ang0 = (seed % 628) / 100; // 每次粒子角度微变防看腻
+    ctx.strokeStyle = theme.wallTop; ctx.lineWidth = 2.4;
+    for (let i = 0; i < 30; i++) {
+      const a = ang0 + cgRand(seed, i + 1220) * 6.28;
+      const x = W / 2 + Math.cos(a) * (40 + cgRand(seed, i + 1260) * 190);
+      const y = ((cgRand(seed, i + 1300) * H - t * 780) % H + H) % H;
+      ctx.globalAlpha = 0.25 + p * 0.6;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y + 34 + p * 70); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    text('LEVEL ' + nextDepth, W / 2, 340, 42, theme.wallTop, 'center', true);
+    text(theme.sub, W / 2, 386, 16, 'rgba(255,255,255,0.8)');
+    if (p > 0.86) { ctx.fillStyle = 'rgba(255,255,255,' + ((p - 0.86) / 0.14 * 0.75) + ')';
+      ctx.fillRect(0, 0, W, H); } // 落地闪光
+  }
+}
+function drawCg() {
+  const cg = G.cg; if (!cg) return;
+  if (cg.brief) { drawCgBrief(); }
+  else if (cg.kind === 'l0l1') cgSceneL0L1(cg.t, cg.seed);
+  else if (cg.kind === 'l1l2') cgSceneL1L2(cg.t, cg.seed);
+  else if (cg.kind === 'escape') cgSceneEscape(cg.t, cg.seed);
+  else cgSceneEndless(cg.t, cg.seed);
+  if (cg.kind !== 'endless' && !cg.brief) { // 电影黑边
+    const bh = 54 * cgEase(clamp(cg.t / 0.4, 0, 1));
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, bh); ctx.fillRect(0, H - bh, W, bh);
+    cgCaptionDraw();
+  }
+  if (cg.t >= 0.5) { // 跳过提示
+    ctx.globalAlpha = 0.55 + 0.3 * Math.sin(G.time * 4);
+    text('点任意处跳过 ›', W - 18, 30, 13, 'rgba(255,255,255,0.9)', 'right');
+    ctx.globalAlpha = 1;
+  }
+  ctx.fillStyle = 'rgba(201,168,60,0.85)'; // 进度细线
+  ctx.fillRect(0, H - 3, W * clamp(cg.t / cg.dur, 0, 1), 3);
+}
+
+const CG_CHIPS = [['full','完整'],['brief','简短'],['off','关闭']];
+function drawCgRow(y) {
+  text('🎬 转场动画', 24, y + 17, 13, '#c9a83c', 'left', true);
+  text('通关 CG · 点任意处跳过', W - 24, y + 17, 12,
+       'rgba(255,255,255,0.65)', 'right');
+  CG_CHIPS.forEach(([mode, label], i) => {
+    const x = 24 + i * 76, sel = cgMode() === mode;
+    ctx.fillStyle = sel ? '#c9a83c' : 'rgba(255,255,255,0.10)';
+    rr(x, y + 34, 72, 34, 10); ctx.fill();
+    if (!sel) { ctx.strokeStyle = 'rgba(201,168,60,0.45)'; ctx.lineWidth = 1;
+      rr(x, y + 34, 72, 34, 10); ctx.stroke(); }
+    text(label, x + 36, y + 51, 12.5, sel ? '#241c04' : '#fff2cf', 'center', sel);
+  });
+}
+function cgRowTap(x, y, rowY) {
+  if (y < rowY + 34 || y > rowY + 68) return false;
+  for (let i = 0; i < CG_CHIPS.length; i++) {
+    const cx = 24 + i * 76;
+    if (x > cx && x < cx + 72) { setCgMode(CG_CHIPS[i][0]);
+      toast('转场动画：' + CG_CHIPS[i][1]);
+      return true; }
+  }
+  return false;
+}
+
 function drawMenu() {
   const grd = ctx.createLinearGradient(0, 0, 0, H);
   grd.addColorStop(0, '#241c06'); grd.addColorStop(0.55, '#171204'); grd.addColorStop(1, '#060503');
@@ -1810,12 +2371,14 @@ function tap(x, y) {
     else if (y > 648 && y < 696 && x > 216 && x < 392) G.state = 'meta';
     return;
   }
+  if (G.state === 'cg') { skipCg(); return; }
   if (G.state === 'pause') {
-    if (musicRowTap(x, y, 626)) return;
+    if (musicRowTap(x, y, 558)) return;
+    if (cgRowTap(x, y, 630)) return;
     if (Math.abs(x - W / 2) < 110) {
-      if (y > 462 && y < 508) G.state = 'play';
-      else if (y > 516 && y < 562) newRun();
-      else if (y > 570 && y < 616) { G.state = 'menu'; }
+      if (y > 404 && y < 448) G.state = 'play';
+      else if (y > 456 && y < 500) newRun();
+      else if (y > 508 && y < 552) { G.state = 'menu'; }
     }
     return;
   }
@@ -1892,7 +2455,8 @@ function init() {
   cv.addEventListener('pointerup', release);
   cv.addEventListener('pointercancel', release);
   const keys = {};
-  window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true; syncKeys(); });
+  window.addEventListener('keydown', e => { keys[e.key.toLowerCase()] = true;
+    if (G.state === 'cg') { skipCg(); return; } syncKeys(); });
   window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; syncKeys(); });
   function syncKeys() {
     if (G.joy) return;
@@ -1915,7 +2479,8 @@ const BACKROOMS_API = { G, LEVELS, ITEMS, UPGRADES, CODEX, TRACKS, MUSIC_MODES, 
   joyInput, newEndless, buyPerk, loadMeta, saveMeta, finishTutorial,
   resolveTrack, setMusicMode, loadMusicMode, syncMusic, toggleMute, musicState, musicWarp, update, draw, newRun, continueRun,
   buildLevel, useItem, chooseUpgrade, endGame, genMaze, bfsDist, tileAt, los,
-  loadSave, saveGame, visionR, tap,
+  loadSave, saveGame, visionR, tap, CG_DEFS, CG_MODES, cgMode, setCgMode,
+  startCg, finishCg, skipCg, cgCaption,
   _setCtx(c) { ctx = c; } };
 </script>
 </body>
